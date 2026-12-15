@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, CheckCircle2, GraduationCap, Mail, UserRound } from 'lucide-react';
 import { api } from '../lib/api';
 import { Alert, Button, Field, Input, Loading } from '../components/ui';
+import DevMailHint from '../components/DevMailHint';
 
 function Shell({ icon: Icon, title, children }) {
   return (
@@ -59,9 +60,12 @@ function RequestLink() {
         for 60 minutes so you can correct your name, phone number or email address.
       </p>
       {sent ? (
-        <Alert tone="success" className="mt-5" title="Check your email">
-          {sent}
-        </Alert>
+        <>
+          <Alert tone="success" className="mt-5" title="Check your email">
+            {sent}
+          </Alert>
+          <DevMailHint />
+        </>
       ) : (
         <form onSubmit={submit} className="mt-5 space-y-4">
           {error && <Alert tone="error">{error}</Alert>}

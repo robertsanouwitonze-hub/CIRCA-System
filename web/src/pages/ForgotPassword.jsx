@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowLeft, GraduationCap, Mail } from 'lucide-react';
 import { api } from '../lib/api';
 import { Alert, Button, Field, Input } from '../components/ui';
+import DevMailHint from '../components/DevMailHint';
 
 export default function ForgotPassword() {
   const [email, setEmail] = useState('');
@@ -43,10 +44,13 @@ export default function ForgotPassword() {
             60 minutes.
           </p>
           {sent ? (
-            <Alert tone="success" className="mt-5" title="Check your email">
-              If an account matches that address, a password reset link has been sent. Email delivery depends on the
-              platform’s configured mail service.
-            </Alert>
+            <>
+              <Alert tone="success" className="mt-5" title="Check your email">
+                If an account matches that address, a password reset link has been sent. Email delivery depends on the
+                platform’s configured mail service.
+              </Alert>
+              <DevMailHint />
+            </>
           ) : (
             <form onSubmit={submit} className="mt-5 space-y-4">
               {error && <Alert tone="error">{error}</Alert>}

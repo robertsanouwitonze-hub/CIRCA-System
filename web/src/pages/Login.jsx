@@ -5,6 +5,7 @@ import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { homeFor } from '../lib/format';
 import { Alert, Button, Field, Input, Spinner } from '../components/ui';
+import DevMailHint from '../components/DevMailHint';
 
 const PORTALS = {
   academy: {
@@ -232,6 +233,7 @@ export default function Login() {
                     Use a different account
                   </button>
                 </div>
+                <DevMailHint />
               </form>
             ) : (
               <form onSubmit={submitCredentials} className="mt-5 space-y-4">
