@@ -73,6 +73,9 @@ export const api = {
     forgotPassword: (body) => post('/auth/forgot-password', body),
     resetPassword: (body) => post('/auth/reset-password', body),
     changePassword: (body) => post('/auth/change-password', body),
+    requestProfileLink: (body) => post('/auth/request-profile-link', body),
+    profileLink: (token) => get(`/auth/profile-link/${encodeURIComponent(token)}`),
+    updateProfileDetails: (body) => post('/auth/profile-update', body),
   },
   academy: {
     overview: () => get('/academy/overview'),

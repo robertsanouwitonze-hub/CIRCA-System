@@ -24,8 +24,15 @@
 - Mailpit is reachable from the browser at `/mailpit` through a Vite dev proxy.
   That proxy is development-only and absent from production builds.
 - The Academy owner is provisioned from `ACADEMY_OWNER_EMAIL` /
-  `ACADEMY_OWNER_PASSWORD` at first boot. If a different owner email is supplied
-  later, the next API start updates the owner to it.
+  `ACADEMY_OWNER_PASSWORD` at first boot. A changed owner email/name is applied on
+  the next API start, and a new configured password is applied once per new value
+  (hash fingerprint in `platform_settings`), so an in-app password change is not
+  reverted by a restart.
+- Any account holder can correct their own name, phone or sign-in email through a
+  single-use emailed link at `/update-details`
+  (`POST /api/auth/request-profile-link`, then `GET /api/auth/profile-link/:token`
+  and `POST /api/auth/profile-update`). Changing the email revokes that user's
+  sessions; tokens live in `profile_update_tokens` and expire after 60 minutes.
 - Health/discipline endpoints are mounted on a school-portal router; Academy
   sessions receive 403 by design.
 - Audit logs are append-only: database triggers reject UPDATE and DELETE.

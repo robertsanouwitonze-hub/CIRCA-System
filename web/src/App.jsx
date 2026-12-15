@@ -11,6 +11,7 @@ import Register from './pages/Register';
 import Activate from './pages/Activate';
 import ForgotPassword from './pages/ForgotPassword';
 import ResetPassword from './pages/ResetPassword';
+import UpdateDetails from './pages/UpdateDetails';
 import NotFound from './pages/NotFound';
 
 import AcademyOverview from './pages/academy/Overview';
@@ -101,6 +102,7 @@ export default function App() {
       <Route path="/activate" element={<Activate />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
+      <Route path="/update-details" element={<UpdateDetails />} />
 
       <Route element={<Shell />}>
         <Route path="/dashboard" element={<Navigate to="/" replace />} />

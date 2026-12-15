@@ -56,6 +56,8 @@ export default function Account() {
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkSent, setLinkSent] = useState('');
 
   const update = (key, value) => {
     setForm((current) => ({ ...current, [key]: value }));
@@ -93,6 +95,18 @@ export default function Account() {
       else toast(message, 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const requestDetailLink = async () => {
+    setLinkBusy(true);
+    try {
+      const result = await api.auth.requestProfileLink({ email: user?.email || '' });
+      setLinkSent(result.message || 'A secure link is on its way to your email address.');
+    } catch (err) {
+      toast(err.message || 'The link could not be sent.', 'error');
+    } finally {
+      setLinkBusy(false);
     }
   };
 
@@ -227,6 +241,28 @@ export default function Account() {
           </form>
         </Card>
       </div>
+
+      <Card
+        className="mt-5"
+        title="Change your details"
+        subtitle="Your name, phone number and sign-in email address."
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <p className="max-w-xl text-[13px] leading-relaxed text-slate-600">
+            For your protection, changes to your personal details are confirmed from your own inbox. CIRCA emails a
+            single-use link to <span className="font-semibold text-navy-900">{user?.email || 'your address'}</span>.
+            Open it within 60 minutes to correct your name, phone number or email address.
+          </p>
+          <Button variant="secondary" onClick={requestDetailLink} loading={linkBusy} disabled={Boolean(linkSent)}>
+            <Mail className="h-4 w-4" /> {linkSent ? 'Link sent' : 'Email me a link'}
+          </Button>
+        </div>
+        {linkSent && (
+          <Alert tone="success" className="mt-4">
+            {linkSent}
+          </Alert>
+        )}
+      </Card>
     </div>
   );
 }

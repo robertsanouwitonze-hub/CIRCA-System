@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const { db, now, newId, getSetting } = require('../db');
 const {
   SESSION_COOKIE,
+  SCHOOL_ROLE_LABELS,
   hashPassword,
   verifyPassword,
   validatePassword,
@@ -403,6 +404,102 @@ router.post('/reset-password', resetLimiter, (req, res) => {
   revokeUserSessions(user.id);
   audit(req, { action: 'auth.password_reset.completed', entity: 'user', entityId: user.id, actor: user });
   res.json({ ok: true });
+});
+
+// Every account holder — Academy, school staff, teacher or parent — can ask for a
+// single-use link that lets them correct their own details. The link is sent to the
+// address already on file, so possession of that mailbox is the proof of identity.
+router.post('/request-profile-link', resetLimiter, async (req, res) => {
+  const email = clean(req.body.email, 200).toLowerCase();
+  if (!isEmail(email)) return bad(res, 400, 'Enter a valid email address.');
+  const user = findUserByEmail(email);
+  if (user && user.status !== 'deactivated') {
+    const token = randomToken(32);
+    db.prepare(
+      `INSERT INTO profile_update_tokens (id, user_id, token_hash, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?)`
+    ).run(newId(), user.id, sha256(token), new Date(Date.now() + 60 * 60 * 1000).toISOString(), now());
+    const link = `${appUrl(req)}/update-details?token=${token}`;
+    await sendMail({
+      to: user.email,
+      subject: 'Update your CIRCA details',
+      text: `Use this link within 60 minutes to review and correct the details on your CIRCA account: ${link}\n\nIf you did not ask for this, you can ignore this email.`,
+      html: `<p>Use the link below within 60 minutes to review and correct the details on your CIRCA account.</p><p><a href="${link}">Update my details</a></p><p>If you did not ask for this, you can ignore this email.</p>`,
+    });
+    audit(req, { action: 'auth.profile_link.requested', entity: 'user', entityId: user.id, actor: user });
+  }
+  res.json({
+    ok: true,
+    message: 'If an account matches that email address, a secure update link has been sent to it.',
+  });
+});
+
+function loadProfileLinkToken(token) {
+  if (!token) return null;
+  const row = db.prepare('SELECT * FROM profile_update_tokens WHERE token_hash = ?').get(sha256(token));
+  if (!row || row.consumed_at) return null;
+  if (new Date(row.expires_at).getTime() < Date.now()) return null;
+  return row;
+}
+
+router.get('/profile-link/:token', (req, res) => {
+  const row = loadProfileLinkToken(clean(req.params.token, 200));
+  if (!row) return bad(res, 410, 'This update link is not valid or has expired. Request a new one.', 'TOKEN_INVALID');
+  const user = db
+    .prepare(
+      `SELECT u.*, s.name AS school_name FROM users u LEFT JOIN schools s ON s.id = u.school_id WHERE u.id = ?`
+    )
+    .get(row.user_id);
+  if (!user || !['active', 'invited'].includes(user.status)) {
+    return bad(res, 403, 'This account is not available. Contact your school administrator or CIRCA Academy.');
+  }
+  res.json({
+    valid: true,
+    full_name: user.full_name,
+    email: user.email,
+    phone: user.phone || '',
+    portal: user.portal,
+    role_label: SCHOOL_ROLE_LABELS[user.role] || (user.is_academy_owner ? 'Academy Owner' : 'Platform Staff'),
+    school_name: user.school_name || null,
+    expires_at: row.expires_at,
+  });
+});
+
+router.post('/profile-update', resetLimiter, (req, res) => {
+  const row = loadProfileLinkToken(clean(req.body.token, 200));
+  if (!row) return bad(res, 410, 'This update link is not valid or has expired. Request a new one.', 'TOKEN_INVALID');
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
+  if (!user || !['active', 'invited'].includes(user.status)) {
+    return bad(res, 403, 'This account is not available. Contact your school administrator or CIRCA Academy.');
+  }
+  const fullName = clean(req.body.full_name, 120);
+  const email = clean(req.body.email, 200).toLowerCase();
+  const phone = clean(req.body.phone, 40);
+  if (fullName.length < 2) return bad(res, 400, 'Enter your full name.', 'INVALID_NAME');
+  if (!isEmail(email)) return bad(res, 400, 'Enter a valid email address.', 'INVALID_EMAIL');
+  const clash = db.prepare('SELECT id FROM users WHERE lower(email) = lower(?) AND id <> ?').get(email, user.id);
+  if (clash) return bad(res, 409, 'Another CIRCA account already uses that email address.', 'EMAIL_TAKEN');
+
+  const emailChanged = email !== String(user.email).toLowerCase();
+  db.prepare('UPDATE users SET full_name = ?, email = ?, phone = ?, updated_at = ? WHERE id = ?').run(
+    fullName,
+    email,
+    phone || null,
+    now(),
+    user.id
+  );
+  db.prepare('UPDATE profile_update_tokens SET consumed_at = ? WHERE id = ?').run(now(), row.id);
+  // A changed address is a change of identity, so every existing session is closed.
+  if (emailChanged) revokeUserSessions(user.id);
+  audit(req, {
+    action: 'auth.profile.updated',
+    entity: 'user',
+    entityId: user.id,
+    schoolId: user.school_id,
+    actor: user,
+    metadata: { email_changed: emailChanged },
+  });
+  res.json({ ok: true, email_changed: emailChanged, email });
 });
 
 router.post('/change-password', requireAuth, (req, res) => {

@@ -265,7 +265,10 @@ export default function Login() {
                     />
                   </div>
                 </Field>
-                <div className="flex justify-end">
+                <div className="flex items-center justify-between gap-2">
+                  <Link to="/update-details" className="text-[12px] font-semibold text-slate-500 hover:text-brand-700">
+                    Change my details
+                  </Link>
                   <Link to="/forgot-password" className="text-[12px] font-semibold text-brand-700 hover:underline">
                     Forgot your password?
                   </Link>
