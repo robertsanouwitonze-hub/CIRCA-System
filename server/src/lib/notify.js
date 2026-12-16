@@ -3,18 +3,18 @@
 const { db } = require('../db');
 const { notify } = require('../mail');
 
-function academyOwner() {
+async function academyOwner() {
   return db.prepare('SELECT * FROM users WHERE is_academy_owner = 1').get();
 }
 
-function schoolOwner(schoolId) {
+async function schoolOwner(schoolId) {
   return db
     .prepare("SELECT * FROM users WHERE school_id = ? AND role = 'school_owner' AND status IN ('active','invited')")
     .get(schoolId);
 }
 
 async function notifyAcademy({ type, title, body, link }) {
-  const owner = academyOwner();
+  const owner = await academyOwner();
   if (!owner) return { delivery: 'not_configured' };
   return notify({
     userId: owner.id,
@@ -28,7 +28,7 @@ async function notifyAcademy({ type, title, body, link }) {
 }
 
 async function notifySchoolOwner(schoolId, { type, title, body, link }) {
-  const owner = schoolOwner(schoolId);
+  const owner = await schoolOwner(schoolId);
   if (!owner) return { delivery: 'not_configured' };
   return notify({
     userId: owner.id,

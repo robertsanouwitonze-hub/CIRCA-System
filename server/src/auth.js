@@ -132,8 +132,8 @@ function verifyPassword(password, hash) {
   return bcrypt.compareSync(password, hash);
 }
 
-function validatePassword(password) {
-  const min = Number(getSetting('password_min_length') || 10);
+async function validatePassword(password) {
+  const min = Number((await getSetting('password_min_length')) || 10);
   if (typeof password !== 'string' || password.length < min) {
     return `Password must be at least ${min} characters.`;
   }
@@ -164,14 +164,16 @@ function hasPermission(user, permission) {
   return rolePermissions(user).includes(permission);
 }
 
-function createSession(userId, req, res) {
+async function createSession(userId, req, res) {
   const token = randomToken(32);
-  const hours = Math.max(1, Math.min(72, Number(getSetting('session_hours') || 8)));
+  const hours = Math.max(1, Math.min(72, Number((await getSetting('session_hours')) || 8)));
   const expires = new Date(Date.now() + hours * 3600 * 1000).toISOString();
-  db.prepare(
-    `INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen_at, ip, user_agent)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  ).run(sha256(token), userId, now(), expires, now(), req.ip, String(req.headers['user-agent'] || '').slice(0, 300));
+  await db
+    .prepare(
+      `INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen_at, ip, user_agent)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(sha256(token), userId, now(), expires, now(), req.ip, String(req.headers['user-agent'] || '').slice(0, 300));
   res.cookie(SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: 'lax',
@@ -186,23 +188,27 @@ function clearSessionCookie(res) {
   res.clearCookie(SESSION_COOKIE, { httpOnly: true, sameSite: 'lax', path: '/' });
 }
 
-function revokeSession(token) {
+async function revokeSession(token) {
   if (!token) return;
-  db.prepare('UPDATE sessions SET revoked_at = ? WHERE token_hash = ?').run(now(), sha256(token));
+  await db.prepare('UPDATE sessions SET revoked_at = ? WHERE token_hash = ?').run(now(), sha256(token));
 }
 
-function revokeUserSessions(userId, exceptTokenHash) {
-  db.prepare(
-    `UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL
-     ${exceptTokenHash ? 'AND token_hash <> ?' : ''}`
-  ).run(...(exceptTokenHash ? [now(), userId, exceptTokenHash] : [now(), userId]));
+async function revokeUserSessions(userId, exceptTokenHash) {
+  await db
+    .prepare(
+      `UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL
+       ${exceptTokenHash ? 'AND token_hash <> ?' : ''}`
+    )
+    .run(...(exceptTokenHash ? [now(), userId, exceptTokenHash] : [now(), userId]));
 }
 
-function revokeSchoolSessions(schoolId) {
-  db.prepare(
-    `UPDATE sessions SET revoked_at = ?
-     WHERE revoked_at IS NULL AND user_id IN (SELECT id FROM users WHERE school_id = ?)`
-  ).run(now(), schoolId);
+async function revokeSchoolSessions(schoolId) {
+  await db
+    .prepare(
+      `UPDATE sessions SET revoked_at = ?
+       WHERE revoked_at IS NULL AND user_id IN (SELECT id FROM users WHERE school_id = ?)`
+    )
+    .run(now(), schoolId);
 }
 
 function publicUser(user) {
@@ -233,7 +239,7 @@ function publicUser(user) {
   };
 }
 
-function loadUser(userId) {
+async function loadUser(userId) {
   return db
     .prepare(
       `SELECT u.*, s.name AS school_name, s.status AS school_status
@@ -244,21 +250,21 @@ function loadUser(userId) {
 
 // Attaches req.user for every authenticated request. Sessions are checked on the
 // server, and school users of a suspended/archived school are cut off immediately.
-function requireAuth(req, res, next) {
+async function requireAuth(req, res, next) {
   const token = req.cookies ? req.cookies[SESSION_COOKIE] : null;
   if (!token) return res.status(401).json({ error: 'Authentication required.' });
   const tokenHash = sha256(token);
-  const session = db.prepare('SELECT * FROM sessions WHERE token_hash = ?').get(tokenHash);
+  const session = await db.prepare('SELECT * FROM sessions WHERE token_hash = ?').get(tokenHash);
   if (!session || session.revoked_at) {
     clearSessionCookie(res);
     return res.status(401).json({ error: 'Your session has ended. Please sign in again.' });
   }
   if (new Date(session.expires_at).getTime() < Date.now()) {
-    db.prepare('UPDATE sessions SET revoked_at = ? WHERE token_hash = ?').run(now(), tokenHash);
+    await db.prepare('UPDATE sessions SET revoked_at = ? WHERE token_hash = ?').run(now(), tokenHash);
     clearSessionCookie(res);
     return res.status(401).json({ error: 'Your session has expired. Please sign in again.' });
   }
-  const user = loadUser(session.user_id);
+  const user = await loadUser(session.user_id);
   if (!user || !['active', 'invited'].includes(user.status)) {
     clearSessionCookie(res);
     return res.status(401).json({ error: 'This account is not available.' });
@@ -274,7 +280,7 @@ function requireAuth(req, res, next) {
       return res.status(403).json({ code: 'SCHOOL_INACTIVE', error: 'This school is not active on CIRCA.' });
     }
   }
-  db.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(now(), tokenHash);
+  await db.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(now(), tokenHash);
   req.session = session;
   req.sessionTokenHash = tokenHash;
   req.user = user;

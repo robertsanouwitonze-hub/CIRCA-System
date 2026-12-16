@@ -21,8 +21,8 @@ const applicationLimiter = rateLimit({
 const SCHOOL_TYPES = ['primary', 'secondary', 'combined', 'other'];
 const POSITIONS = ['headteacher', 'director', 'representative'];
 
-function invitationState(rawToken) {
-  const invitation = db
+async function invitationState(rawToken) {
+  const invitation = await db
     .prepare('SELECT * FROM school_invitations WHERE token_hash = ?')
     .get(sha256(String(rawToken || '')));
   if (!invitation) return { ok: false, reason: 'invalid', message: 'This registration link is not valid.' };
@@ -36,18 +36,18 @@ function invitationState(rawToken) {
   return { ok: true, invitation };
 }
 
-router.get('/config', (req, res) => {
+router.get('/config', async (req, res) => {
   res.json({
-    platform_name: getSetting('platform_name'),
-    platform_tagline: getSetting('platform_tagline'),
-    support_email: getSetting('support_email'),
-    public_registration_enabled: getSetting('public_registration_enabled') === '1',
-    invitation_expiry_days: Number(getSetting('invitation_expiry_days') || 14),
+    platform_name: await getSetting('platform_name'),
+    platform_tagline: await getSetting('platform_tagline'),
+    support_email: await getSetting('support_email'),
+    public_registration_enabled: (await getSetting('public_registration_enabled')) === '1',
+    invitation_expiry_days: Number((await getSetting('invitation_expiry_days')) || 14),
   });
 });
 
-router.get('/school-invitation/:token', (req, res) => {
-  const state = invitationState(req.params.token);
+router.get('/school-invitation/:token', async (req, res) => {
+  const state = await invitationState(req.params.token);
   if (!state.ok) return res.status(410).json({ valid: false, reason: state.reason, error: state.message });
   const inv = state.invitation;
   res.json({
@@ -59,11 +59,11 @@ router.get('/school-invitation/:token', (req, res) => {
 });
 
 router.post('/applications', applicationLimiter, async (req, res) => {
-  const publicEnabled = getSetting('public_registration_enabled') === '1';
+  const publicEnabled = (await getSetting('public_registration_enabled')) === '1';
   const token = clean(req.body.invitation_token, 200);
   let invitation = null;
   if (token) {
-    const state = invitationState(token);
+    const state = await invitationState(token);
     if (!state.ok) return res.status(410).json({ error: state.message, code: 'INVITATION_INVALID' });
     invitation = state.invitation;
   } else if (!publicEnabled) {
@@ -91,7 +91,7 @@ router.post('/applications', applicationLimiter, async (req, res) => {
   const contactEmail = clean(req.body.contact_email, 200).toLowerCase();
   if (!isEmail(contactEmail)) return bad(res, 400, 'Enter a valid official email address.');
 
-  const existing = db
+  const existing = await db
     .prepare("SELECT id FROM school_applications WHERE lower(contact_email) = ? AND status IN ('pending','info_requested')")
     .get(contactEmail);
   if (existing) {
@@ -102,47 +102,48 @@ router.post('/applications', applicationLimiter, async (req, res) => {
       'APPLICATION_EXISTS'
     );
   }
-  const existingUser = db.prepare('SELECT id FROM users WHERE lower(email) = ?').get(contactEmail);
+  const existingUser = await db.prepare('SELECT id FROM users WHERE lower(email) = ?').get(contactEmail);
   if (existingUser) {
     return bad(res, 409, 'An account already exists with this email address. Please sign in instead.');
   }
 
   const id = newId();
   const createdAt = now();
-  const submit = db.transaction(() => {
-    if (invitation) {
-      const claimed = db
-        .prepare(
-          `UPDATE school_invitations SET uses = uses + 1
-           WHERE id = ? AND revoked_at IS NULL AND uses < max_uses AND expires_at > ?`
-        )
-        .run(invitation.id, createdAt);
-      if (claimed.changes !== 1) throw Object.assign(new Error('invitation_unavailable'), { code: 'INVITATION_INVALID' });
-    }
-    db.prepare(
-      `INSERT INTO school_applications
-        (id, invitation_id, school_name, school_type, district, sector, address, contact_name, contact_position,
-         contact_email, contact_phone, additional_info, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
-    ).run(
-      id,
-      invitation ? invitation.id : null,
-      clean(req.body.school_name, 160),
-      schoolType,
-      clean(req.body.district, 80),
-      clean(req.body.sector, 120),
-      clean(req.body.address, 240),
-      clean(req.body.contact_name, 120),
-      position,
-      contactEmail,
-      clean(req.body.contact_phone, 40),
-      clean(req.body.additional_info, 2000),
-      createdAt,
-      createdAt
-    );
-  });
   try {
-    submit();
+    await db.transaction(async (tx) => {
+      if (invitation) {
+        const claimed = await tx
+          .prepare(
+            `UPDATE school_invitations SET uses = uses + 1
+             WHERE id = ? AND revoked_at IS NULL AND uses < max_uses AND expires_at > ?`
+          )
+          .run(invitation.id, createdAt);
+        if (claimed.changes !== 1) throw Object.assign(new Error('invitation_unavailable'), { code: 'INVITATION_INVALID' });
+      }
+      await tx
+        .prepare(
+          `INSERT INTO school_applications
+            (id, invitation_id, school_name, school_type, district, sector, address, contact_name, contact_position,
+             contact_email, contact_phone, additional_info, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+        )
+        .run(
+          id,
+          invitation ? invitation.id : null,
+          clean(req.body.school_name, 160),
+          schoolType,
+          clean(req.body.district, 80),
+          clean(req.body.sector, 120),
+          clean(req.body.address, 240),
+          clean(req.body.contact_name, 120),
+          position,
+          contactEmail,
+          clean(req.body.contact_phone, 40),
+          clean(req.body.additional_info, 2000),
+          createdAt,
+          createdAt
+        );
+    });
   } catch (err) {
     if (err.code === 'INVITATION_INVALID') {
       return res.status(410).json({ error: 'This registration link is no longer available.', code: 'INVITATION_INVALID' });
@@ -150,7 +151,7 @@ router.post('/applications', applicationLimiter, async (req, res) => {
     throw err;
   }
 
-  audit(req, {
+  await audit(req, {
     action: 'school.application.submitted',
     entity: 'school_application',
     entityId: id,
@@ -175,14 +176,14 @@ router.post('/contact', applicationLimiter, async (req, res) => {
   const email = clean(req.body.email, 200).toLowerCase();
   if (!isEmail(email)) return bad(res, 400, 'Enter a valid email address.');
   const id = newId();
-  db.prepare('INSERT INTO contact_messages (id, name, email, message, created_at) VALUES (?, ?, ?, ?, ?)').run(
+  await db.prepare('INSERT INTO contact_messages (id, name, email, message, created_at) VALUES (?, ?, ?, ?, ?)').run(
     id,
     clean(req.body.name, 120),
     email,
     clean(req.body.message, 3000),
     now()
   );
-  audit(req, { action: 'platform.contact.received', entity: 'contact_message', entityId: id, metadata: { email } });
+  await audit(req, { action: 'platform.contact.received', entity: 'contact_message', entityId: id, metadata: { email } });
   notifyAcademy({
     type: 'contact_message',
     title: 'New support message',

@@ -64,6 +64,8 @@ export const api = {
   },
   auth: {
     login: (body) => post('/auth/login', body),
+    academyLink: (body) => post('/auth/academy/link', body),
+    consumeAcademyLink: (body) => post('/auth/academy/link/consume', body),
     verifyCode: (body) => post('/auth/verify-code', body),
     resendCode: (body) => post('/auth/resend-code', body),
     me: () => get('/auth/me'),
@@ -98,6 +100,9 @@ export const api = {
     audit: (params) => get('/academy/audit', params),
     settings: () => get('/academy/settings'),
     updateSettings: (body) => put('/academy/settings', body),
+    emailSettings: () => get('/academy/email-settings'),
+    updateEmailSettings: (body) => put('/academy/email-settings', body),
+    testEmailSettings: (body) => post('/academy/email-settings/test', body),
     health: () => get('/academy/health'),
   },
   school: {

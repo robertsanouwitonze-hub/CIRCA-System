@@ -1,18 +1,91 @@
 'use strict';
 
-const Database = require('better-sqlite3');
+const { Pool, types } = require('pg');
 const path = require('path');
-const fs = require('fs');
 const { randomUUID } = require('crypto');
 
-const DB_PATH = process.env.DATABASE_PATH || path.join(__dirname, '..', 'data', 'circa.db');
-fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+// COUNT(*) and other bigint aggregates are returned as strings by default; the
+// application treats counts as numbers.
+types.setTypeParser(types.builtins.INT8, (value) => Number(value));
 
-const db = new Database(DB_PATH);
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 
-db.exec(`
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  max: Number(process.env.DATABASE_POOL_SIZE || 10),
+});
+
+// Queries keep the familiar `?` placeholders; they are rewritten to the
+// positional $1..$n form Postgres expects (quoted literals are left alone).
+function toPgPlaceholders(sql) {
+  let out = '';
+  let index = 0;
+  let quoted = false;
+  for (let i = 0; i < sql.length; i += 1) {
+    const ch = sql[i];
+    if (ch === "'") {
+      if (quoted && sql[i + 1] === "'") {
+        out += "''";
+        i += 1;
+        continue;
+      }
+      quoted = !quoted;
+      out += ch;
+      continue;
+    }
+    if (ch === '?' && !quoted) {
+      index += 1;
+      out += `$${index}`;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function makeHandle(run) {
+  return {
+    prepare(sql) {
+      const text = toPgPlaceholders(sql);
+      return {
+        async get(...params) {
+          const result = await run(text, params);
+          return result.rows[0];
+        },
+        async all(...params) {
+          const result = await run(text, params);
+          return result.rows;
+        },
+        async run(...params) {
+          const result = await run(text, params);
+          return { changes: result.rowCount };
+        },
+      };
+    },
+  };
+}
+
+const db = makeHandle((text, params) => pool.query(text, params));
+
+// Runs the callback inside a single transaction. Use the handle it receives
+// (`tx`) for every statement that must be part of the transaction.
+db.transaction = async (callback) => {
+  const client = await pool.connect();
+  const tx = makeHandle((text, params) => client.query(text, params));
+  try {
+    await client.query('BEGIN');
+    const result = await callback(tx);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+};
+
+const SCHEMA = `
 CREATE TABLE IF NOT EXISTS schools (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -239,7 +312,7 @@ CREATE TABLE IF NOT EXISTS academic_records (
   subject_id TEXT REFERENCES subjects(id) ON DELETE SET NULL,
   subject_name TEXT,
   term TEXT NOT NULL,
-  score REAL,
+  score DOUBLE PRECISION,
   grade TEXT,
   remarks TEXT,
   recorded_by TEXT,
@@ -437,14 +510,46 @@ CREATE TABLE IF NOT EXISTS contact_messages (
   created_at TEXT NOT NULL
 );
 
-CREATE TRIGGER IF NOT EXISTS audit_logs_no_update
-BEFORE UPDATE ON audit_logs
-BEGIN SELECT RAISE(ABORT, 'audit logs are append-only'); END;
+-- Every outbound email attempt is recorded so delivery can be inspected from the
+-- Academy portal instead of guessed at.
+CREATE TABLE IF NOT EXISTS email_deliveries (
+  id TEXT PRIMARY KEY,
+  to_email TEXT NOT NULL,
+  subject TEXT,
+  kind TEXT,
+  status TEXT NOT NULL CHECK (status IN ('delivered','failed','not_configured')),
+  detail TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_email_deliveries_created ON email_deliveries(created_at);
 
-CREATE TRIGGER IF NOT EXISTS audit_logs_no_delete
+-- Single-use emailed links that sign an Academy user in without a password.
+CREATE TABLE IF NOT EXISTS academy_login_tokens (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at TEXT NOT NULL,
+  consumed_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_academy_login_tokens_user ON academy_login_tokens(user_id);
+
+CREATE OR REPLACE FUNCTION circa_audit_logs_immutable() RETURNS trigger AS $fn$
+BEGIN
+  RAISE EXCEPTION 'audit logs are append-only';
+END;
+$fn$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS audit_logs_no_update ON audit_logs;
+CREATE TRIGGER audit_logs_no_update
+BEFORE UPDATE ON audit_logs
+FOR EACH ROW EXECUTE FUNCTION circa_audit_logs_immutable();
+
+DROP TRIGGER IF EXISTS audit_logs_no_delete ON audit_logs;
+CREATE TRIGGER audit_logs_no_delete
 BEFORE DELETE ON audit_logs
-BEGIN SELECT RAISE(ABORT, 'audit logs are append-only'); END;
-`);
+FOR EACH ROW EXECUTE FUNCTION circa_audit_logs_immutable();
+`;
 
 const DEFAULT_SETTINGS = {
   platform_name: 'CIRCA',
@@ -461,37 +566,58 @@ const DEFAULT_SETTINGS = {
     'Educational and audit records are retained on archive. Permanent erasure requires an authorized, documented retention request.',
 };
 
-const insertSetting = db.prepare(
-  'INSERT OR IGNORE INTO platform_settings (key, value, updated_at) VALUES (?, ?, ?)'
-);
-for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
-  insertSetting.run(key, value, new Date().toISOString());
-}
-
 const now = () => new Date().toISOString();
 const newId = () => randomUUID();
 
-function getSetting(key) {
-  const row = db.prepare('SELECT value FROM platform_settings WHERE key = ?').get(key);
+async function getSetting(key) {
+  const row = await db.prepare('SELECT value FROM platform_settings WHERE key = ?').get(key);
   return row ? row.value : DEFAULT_SETTINGS[key];
 }
 
-function setSetting(key, value) {
-  db.prepare(
-    `INSERT INTO platform_settings (key, value, updated_at) VALUES (?, ?, ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
-  ).run(key, String(value), now());
+async function allSettings() {
+  const rows = await db.prepare('SELECT key, value FROM platform_settings').all();
+  return { ...DEFAULT_SETTINGS, ...Object.fromEntries(rows.map((r) => [r.key, r.value])) };
 }
 
-function allSettings() {
-  const rows = db.prepare('SELECT key, value FROM platform_settings').all();
-  return Object.fromEntries(rows.map((r) => [r.key, r.value]));
+async function setSetting(key, value) {
+  await db
+    .prepare(
+      `INSERT INTO platform_settings (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    )
+    .run(key, String(value), now());
 }
 
-function addHealthEvent(service, status, message) {
-  db.prepare(
-    'INSERT INTO platform_health_events (id, service, status, message, created_at) VALUES (?, ?, ?, ?, ?)'
-  ).run(newId(), service, status, message || null, now());
+async function addHealthEvent(service, status, message) {
+  await db
+    .prepare('INSERT INTO platform_health_events (id, service, status, message, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run(newId(), service, status, message || null, now());
 }
 
-module.exports = { db, now, newId, getSetting, setSetting, allSettings, addHealthEvent, DB_PATH };
+async function init() {
+  await pool.query(SCHEMA);
+  for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
+    await db
+      .prepare('INSERT INTO platform_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO NOTHING')
+      .run(key, value, now());
+  }
+}
+
+async function close() {
+  await pool.end();
+}
+
+module.exports = {
+  db,
+  pool,
+  init,
+  close,
+  now,
+  newId,
+  getSetting,
+  setSetting,
+  allSettings,
+  addHealthEvent,
+  DATA_DIR,
+  DEFAULT_SETTINGS,
+};

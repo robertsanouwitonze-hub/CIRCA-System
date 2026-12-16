@@ -54,7 +54,7 @@ const PORTAL_TARGETS = {
   parent: 'parent',
 };
 
-function findUserByEmail(email) {
+async function findUserByEmail(email) {
   return db
     .prepare(
       `SELECT u.*, s.name AS school_name, s.status AS school_status
@@ -63,13 +63,13 @@ function findUserByEmail(email) {
     .get(email);
 }
 
-function academyNeedsCode(user) {
+async function academyNeedsCode(user) {
   if (user.portal !== 'academy') return false;
-  return getSetting('academy_2fa_required') === '1';
+  return (await getSetting('academy_2fa_required')) === '1';
 }
 
 async function issueAcademyCode(user, req) {
-  const recent = db
+  const recent = await db
     .prepare(
       `SELECT created_at FROM auth_codes WHERE user_id = ? AND purpose = 'academy_login'
        ORDER BY created_at DESC LIMIT 1`
@@ -80,10 +80,12 @@ async function issueAcademyCode(user, req) {
   }
   const code = String(crypto.randomInt(100000, 1000000));
   const id = newId();
-  db.prepare(
-    `INSERT INTO auth_codes (id, user_id, code_hash, purpose, expires_at, created_at)
-     VALUES (?, ?, ?, 'academy_login', ?, ?)`
-  ).run(id, user.id, sha256(`${id}:${code}`), new Date(Date.now() + 10 * 60 * 1000).toISOString(), now());
+  await db
+    .prepare(
+      `INSERT INTO auth_codes (id, user_id, code_hash, purpose, expires_at, created_at)
+       VALUES (?, ?, ?, 'academy_login', ?, ?)`
+    )
+    .run(id, user.id, sha256(`${id}:${code}`), new Date(Date.now() + 10 * 60 * 1000).toISOString(), now());
   const result = await sendMail({
     to: user.email,
     subject: 'Your CIRCA Academy verification code',
@@ -91,10 +93,10 @@ async function issueAcademyCode(user, req) {
     html: `<p>Your CIRCA Academy verification code is:</p><p style="font-size:26px;letter-spacing:6px;font-weight:700">${code}</p><p>It expires in 10 minutes and can be used once.</p>`,
   });
   if (!result.delivered) {
-    db.prepare('DELETE FROM auth_codes WHERE id = ?').run(id);
+    await db.prepare('DELETE FROM auth_codes WHERE id = ?').run(id);
     return { error: 'delivery_failed', status: result.status };
   }
-  audit(req, { action: 'auth.code.sent', entity: 'user', entityId: user.id, actor: user });
+  await audit(req, { action: 'auth.code.sent', entity: 'user', entityId: user.id, actor: user });
   return { challenge_id: id, delivery: result.status };
 }
 
@@ -105,16 +107,16 @@ router.post('/login', loginLimiter, async (req, res) => {
   if (!target || !isEmail(email) || !password) {
     return bad(res, 400, 'Enter a valid email address and password.');
   }
-  const user = findUserByEmail(email);
+  const user = await findUserByEmail(email);
   const dummyHash = '$2a$10$CwTycUXWue0Thq9StjUM0uJ8Cx0s7Wl7t7Gx9wQn6wC0m6Fq3T0zK';
   if (!user) {
     verifyPassword(password, dummyHash);
-    audit(req, { action: 'auth.login.failed', entity: 'user', metadata: { email, portal: target, reason: 'unknown_account' } });
+    await audit(req, { action: 'auth.login.failed', entity: 'user', metadata: { email, portal: target, reason: 'unknown_account' } });
     return bad(res, 401, 'Invalid email or password.');
   }
   if (!verifyPassword(password, user.password_hash)) {
-    db.prepare('UPDATE users SET failed_attempts = failed_attempts + 1 WHERE id = ?').run(user.id);
-    audit(req, {
+    await db.prepare('UPDATE users SET failed_attempts = failed_attempts + 1 WHERE id = ?').run(user.id);
+    await audit(req, {
       action: 'auth.login.failed',
       entity: 'user',
       entityId: user.id,
@@ -125,7 +127,7 @@ router.post('/login', loginLimiter, async (req, res) => {
     return bad(res, 401, 'Invalid email or password.');
   }
   if (user.portal !== target) {
-    audit(req, {
+    await audit(req, {
       action: 'auth.login.failed',
       entity: 'user',
       entityId: user.id,
@@ -138,19 +140,19 @@ router.post('/login', loginLimiter, async (req, res) => {
     return bad(res, 403, 'This account has not been activated yet. Use the activation link sent to your email.', 'ACCOUNT_INVITED');
   }
   if (user.status === 'suspended' || user.status === 'deactivated') {
-    audit(req, { action: 'auth.login.blocked', entity: 'user', entityId: user.id, actor: user, metadata: { reason: user.status } });
+    await audit(req, { action: 'auth.login.blocked', entity: 'user', entityId: user.id, actor: user, metadata: { reason: user.status } });
     return bad(res, 403, 'This account is not active. Contact your school administrator or CIRCA Academy.', 'ACCOUNT_INACTIVE');
   }
   if (user.portal === 'school') {
     if (user.school_status === 'suspended') {
-      audit(req, { action: 'auth.login.blocked', entity: 'user', entityId: user.id, schoolId: user.school_id, actor: user, metadata: { reason: 'school_suspended' } });
+      await audit(req, { action: 'auth.login.blocked', entity: 'user', entityId: user.id, schoolId: user.school_id, actor: user, metadata: { reason: 'school_suspended' } });
       return bad(res, 403, 'This school’s access is currently suspended. Contact CIRCA Academy.', 'SCHOOL_SUSPENDED');
     }
     if (user.school_status === 'archived' || user.school_status === 'rejected') {
       return bad(res, 403, 'This school is not active on CIRCA.', 'SCHOOL_INACTIVE');
     }
   }
-  if (academyNeedsCode(user)) {
+  if (await academyNeedsCode(user)) {
     const issued = await issueAcademyCode(user, req);
     if (issued.error === 'delivery_failed') {
       const configured = isConfigured();
@@ -171,24 +173,24 @@ router.post('/login', loginLimiter, async (req, res) => {
       delivery: issued.delivery,
     });
   }
-  const session = createSession(user.id, req, res);
-  db.prepare('UPDATE users SET last_login_at = ?, failed_attempts = 0 WHERE id = ?').run(now(), user.id);
-  audit(req, { action: 'auth.login.success', entity: 'user', entityId: user.id, schoolId: user.school_id, actor: user });
+  const session = await createSession(user.id, req, res);
+  await db.prepare('UPDATE users SET last_login_at = ?, failed_attempts = 0 WHERE id = ?').run(now(), user.id);
+  await audit(req, { action: 'auth.login.success', entity: 'user', entityId: user.id, schoolId: user.school_id, actor: user });
   res.json({ user: publicUser({ ...user, last_login_at: now() }), expires_at: session.expires });
 });
 
-router.post('/verify-code', codeLimiter, (req, res) => {
+router.post('/verify-code', codeLimiter, async (req, res) => {
   const challengeId = clean(req.body.challenge_id, 60);
   const code = clean(req.body.code, 12);
   if (!challengeId || !/^\d{6}$/.test(code)) return bad(res, 400, 'Enter the 6-digit verification code.');
-  const row = db.prepare("SELECT * FROM auth_codes WHERE id = ? AND purpose = 'academy_login'").get(challengeId);
+  const row = await db.prepare("SELECT * FROM auth_codes WHERE id = ? AND purpose = 'academy_login'").get(challengeId);
   if (!row || row.consumed_at) return bad(res, 400, 'This verification code is no longer valid. Sign in again.', 'CODE_INVALID');
   if (new Date(row.expires_at).getTime() < Date.now()) {
     return bad(res, 400, 'This verification code has expired. Sign in again to request a new one.', 'CODE_EXPIRED');
   }
   if (row.attempts >= 5) {
-    db.prepare('UPDATE auth_codes SET consumed_at = ? WHERE id = ?').run(now(), row.id);
-    audit(req, { action: 'auth.code.locked', entity: 'user', entityId: row.user_id, metadata: { reason: 'attempt_limit' } });
+    await db.prepare('UPDATE auth_codes SET consumed_at = ? WHERE id = ?').run(now(), row.id);
+    await audit(req, { action: 'auth.code.locked', entity: 'user', entityId: row.user_id, metadata: { reason: 'attempt_limit' } });
     return bad(res, 429, 'Too many incorrect attempts. Sign in again to request a new code.', 'CODE_LOCKED');
   }
   const expected = sha256(`${row.id}:${code}`);
@@ -196,11 +198,11 @@ router.post('/verify-code', codeLimiter, (req, res) => {
   const expectedBuf = Buffer.from(expected, 'hex');
   const matches = provided.length === expectedBuf.length && crypto.timingSafeEqual(provided, expectedBuf);
   if (!matches) {
-    db.prepare('UPDATE auth_codes SET attempts = attempts + 1 WHERE id = ?').run(row.id);
-    audit(req, { action: 'auth.code.failed', entity: 'user', entityId: row.user_id });
+    await db.prepare('UPDATE auth_codes SET attempts = attempts + 1 WHERE id = ?').run(row.id);
+    await audit(req, { action: 'auth.code.failed', entity: 'user', entityId: row.user_id });
     return bad(res, 401, 'That verification code is incorrect.', 'CODE_INVALID');
   }
-  const user = db
+  const user = await db
     .prepare(
       `SELECT u.*, s.name AS school_name, s.status AS school_status FROM users u
        LEFT JOIN schools s ON s.id = u.school_id WHERE u.id = ?`
@@ -209,31 +211,31 @@ router.post('/verify-code', codeLimiter, (req, res) => {
   if (!user || !['active', 'invited'].includes(user.status)) {
     return bad(res, 403, 'This account is not active.');
   }
-  db.prepare('UPDATE auth_codes SET consumed_at = ? WHERE id = ?').run(now(), row.id);
-  const session = createSession(user.id, req, res);
-  db.prepare('UPDATE users SET last_login_at = ?, failed_attempts = 0 WHERE id = ?').run(now(), user.id);
-  audit(req, { action: 'auth.login.success', entity: 'user', entityId: user.id, actor: user, metadata: { mfa: true } });
+  await db.prepare('UPDATE auth_codes SET consumed_at = ? WHERE id = ?').run(now(), row.id);
+  const session = await createSession(user.id, req, res);
+  await db.prepare('UPDATE users SET last_login_at = ?, failed_attempts = 0 WHERE id = ?').run(now(), user.id);
+  await audit(req, { action: 'auth.login.success', entity: 'user', entityId: user.id, actor: user, metadata: { mfa: true } });
   res.json({ user: publicUser({ ...user, last_login_at: now() }), expires_at: session.expires });
 });
 
 router.post('/resend-code', codeLimiter, async (req, res) => {
   const challengeId = clean(req.body.challenge_id, 60);
-  const row = db.prepare('SELECT * FROM auth_codes WHERE id = ?').get(challengeId);
+  const row = await db.prepare('SELECT * FROM auth_codes WHERE id = ?').get(challengeId);
   if (!row || row.consumed_at) return bad(res, 400, 'Sign in again to request a new code.');
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
+  const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
   if (!user) return bad(res, 400, 'Sign in again to request a new code.');
   const issued = await issueAcademyCode(user, req);
   if (issued.error === 'delivery_failed') {
     return bad(res, 503, 'The verification email could not be delivered right now. Please try again shortly.', 'EMAIL_UNAVAILABLE');
   }
   if (issued.error) return bad(res, 429, issued.error, 'CODE_RATE_LIMITED');
-  db.prepare('UPDATE auth_codes SET consumed_at = ? WHERE id = ?').run(now(), challengeId);
+  await db.prepare('UPDATE auth_codes SET consumed_at = ? WHERE id = ?').run(now(), challengeId);
   res.json({ challenge_id: issued.challenge_id, email_masked: maskEmail(user.email), delivery: issued.delivery });
 });
 
-router.post('/logout', requireAuth, (req, res) => {
-  revokeSession(req.cookies[SESSION_COOKIE]);
-  audit(req, { action: 'auth.logout', entity: 'user', entityId: req.user.id });
+router.post('/logout', requireAuth, async (req, res) => {
+  await revokeSession(req.cookies[SESSION_COOKIE]);
+  await audit(req, { action: 'auth.logout', entity: 'user', entityId: req.user.id });
   clearSessionCookie(res);
   res.json({ ok: true });
 });
@@ -242,14 +244,14 @@ router.get('/me', requireAuth, (req, res) => {
   res.json({ user: publicUser(req.user) });
 });
 
-router.get('/invitation/:token', (req, res) => {
+router.get('/invitation/:token', async (req, res) => {
   const token = clean(req.params.token, 200);
   const hash = sha256(token);
-  const activation = db.prepare("SELECT * FROM account_tokens WHERE token_hash = ? AND purpose = 'activation'").get(hash);
+  const activation = await db.prepare("SELECT * FROM account_tokens WHERE token_hash = ? AND purpose = 'activation'").get(hash);
   if (activation) {
     if (activation.consumed_at) return bad(res, 410, 'This activation link has already been used.', 'TOKEN_USED');
     if (new Date(activation.expires_at).getTime() < Date.now()) return bad(res, 410, 'This activation link has expired. Ask your administrator for a new invitation.', 'TOKEN_EXPIRED');
-    const user = db
+    const user = await db
       .prepare(
         `SELECT u.*, s.name AS school_name FROM users u LEFT JOIN schools s ON s.id = u.school_id WHERE u.id = ?`
       )
@@ -266,11 +268,11 @@ router.get('/invitation/:token', (req, res) => {
       expires_at: activation.expires_at,
     });
   }
-  const invitation = db.prepare('SELECT * FROM staff_invitations WHERE token_hash = ?').get(hash);
+  const invitation = await db.prepare('SELECT * FROM staff_invitations WHERE token_hash = ?').get(hash);
   if (invitation) {
     if (invitation.revoked_at || invitation.accepted_at) return bad(res, 410, 'This invitation is no longer available.', 'INVITATION_USED');
     if (new Date(invitation.expires_at).getTime() < Date.now()) return bad(res, 410, 'This invitation has expired.', 'INVITATION_EXPIRED');
-    const school = db.prepare('SELECT name FROM schools WHERE id = ?').get(invitation.school_id);
+    const school = await db.prepare('SELECT name FROM schools WHERE id = ?').get(invitation.school_id);
     return res.json({
       valid: true,
       kind: 'staff_invitation',
@@ -284,10 +286,10 @@ router.get('/invitation/:token', (req, res) => {
   return bad(res, 404, 'This link is not valid.', 'TOKEN_INVALID');
 });
 
-router.post('/activate', loginLimiter, (req, res) => {
+router.post('/activate', loginLimiter, async (req, res) => {
   const token = clean(req.body.token, 200);
   const password = String(req.body.password || '');
-  const passwordError = validatePassword(password);
+  const passwordError = await validatePassword(password);
   if (passwordError) return bad(res, 400, passwordError, 'WEAK_PASSWORD');
   if (password !== String(req.body.confirm_password || '')) {
     return bad(res, 400, 'Passwords do not match.');
@@ -295,58 +297,58 @@ router.post('/activate', loginLimiter, (req, res) => {
   const hash = sha256(token);
   let userId = null;
   let invitation = null;
-  const activation = db.prepare("SELECT * FROM account_tokens WHERE token_hash = ? AND purpose = 'activation'").get(hash);
+  const activation = await db.prepare("SELECT * FROM account_tokens WHERE token_hash = ? AND purpose = 'activation'").get(hash);
   if (activation) {
     if (activation.consumed_at || new Date(activation.expires_at).getTime() < Date.now()) {
       return bad(res, 410, 'This activation link is no longer valid.', 'TOKEN_INVALID');
     }
     userId = activation.user_id;
   } else {
-    invitation = db.prepare('SELECT * FROM staff_invitations WHERE token_hash = ?').get(hash);
+    invitation = await db.prepare('SELECT * FROM staff_invitations WHERE token_hash = ?').get(hash);
     if (!invitation || invitation.revoked_at || invitation.accepted_at) {
       return bad(res, 404, 'This link is not valid.', 'TOKEN_INVALID');
     }
     if (new Date(invitation.expires_at).getTime() < Date.now()) {
       return bad(res, 410, 'This invitation has expired.', 'INVITATION_EXPIRED');
     }
-    const existing = findUserByEmail(invitation.email);
+    const existing = await findUserByEmail(invitation.email);
     if (existing) return bad(res, 409, 'An account with this email already exists. Please sign in.');
-    const school = db.prepare('SELECT * FROM schools WHERE id = ?').get(invitation.school_id);
+    const school = await db.prepare('SELECT * FROM schools WHERE id = ?').get(invitation.school_id);
     if (!school || !['active', 'approved'].includes(school.status)) {
       return bad(res, 403, 'This school is not active on CIRCA.');
     }
     const id = newId();
-    db.prepare(
-      `INSERT INTO users
-        (id, email, password_hash, full_name, portal, role, school_id, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'school', ?, ?, 'active', ?, ?)`
-    ).run(id, invitation.email, hashPassword(password), invitation.full_name, invitation.role, invitation.school_id, now(), now());
+    await db
+      .prepare(
+        `INSERT INTO users
+          (id, email, password_hash, full_name, portal, role, school_id, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'school', ?, ?, 'active', ?, ?)`
+      )
+      .run(id, invitation.email, hashPassword(password), invitation.full_name, invitation.role, invitation.school_id, now(), now());
     userId = id;
   }
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+  const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
   if (!user) return bad(res, 404, 'This link is not valid.');
-  db.prepare('UPDATE users SET password_hash = ?, status = ?, must_change_password = 0, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE users SET password_hash = ?, status = ?, must_change_password = 0, updated_at = ? WHERE id = ?').run(
     hashPassword(password),
     'active',
     now(),
     user.id
   );
-  if (activation) db.prepare('UPDATE account_tokens SET consumed_at = ? WHERE id = ?').run(now(), activation.id);
+  if (activation) await db.prepare('UPDATE account_tokens SET consumed_at = ? WHERE id = ?').run(now(), activation.id);
   if (invitation) {
-    db.prepare('UPDATE staff_invitations SET accepted_at = ? WHERE id = ?').run(now(), invitation.id);
+    await db.prepare('UPDATE staff_invitations SET accepted_at = ? WHERE id = ?').run(now(), invitation.id);
   }
-  db.prepare('UPDATE staff_invitations SET accepted_at = ? WHERE school_id = ? AND lower(email) = lower(?) AND accepted_at IS NULL').run(
-    now(),
-    user.school_id || '',
-    user.email
-  );
+  await db
+    .prepare('UPDATE staff_invitations SET accepted_at = ? WHERE school_id = ? AND lower(email) = lower(?) AND accepted_at IS NULL')
+    .run(now(), user.school_id || '', user.email);
   if (user.portal === 'school' && user.role === 'school_owner' && user.school_id) {
-    const school = db.prepare('SELECT * FROM schools WHERE id = ?').get(user.school_id);
+    const school = await db.prepare('SELECT * FROM schools WHERE id = ?').get(user.school_id);
     if (school && school.status === 'approved') {
-      db.prepare("UPDATE schools SET status = 'active', updated_at = ? WHERE id = ?").run(now(), school.id);
-      db.prepare('UPDATE schools SET owner_user_id = ? WHERE id = ?').run(user.id, school.id);
+      await db.prepare("UPDATE schools SET status = 'active', updated_at = ? WHERE id = ?").run(now(), school.id);
+      await db.prepare('UPDATE schools SET owner_user_id = ? WHERE id = ?').run(user.id, school.id);
     }
-    audit(req, {
+    await audit(req, {
       action: 'school.owner.activated',
       entity: 'school',
       entityId: user.school_id,
@@ -354,21 +356,23 @@ router.post('/activate', loginLimiter, (req, res) => {
       actor: user,
     });
   }
-  audit(req, { action: 'auth.account.activated', entity: 'user', entityId: user.id, actor: user });
+  await audit(req, { action: 'auth.account.activated', entity: 'user', entityId: user.id, actor: user });
   res.json({ ok: true, email: user.email, portal: user.portal, role: user.role });
 });
 
 router.post('/forgot-password', resetLimiter, async (req, res) => {
   const email = clean(req.body.email, 200).toLowerCase();
   if (!isEmail(email)) return bad(res, 400, 'Enter a valid email address.');
-  const user = findUserByEmail(email);
+  const user = await findUserByEmail(email);
   // Always return the same response so accounts cannot be enumerated.
   if (user && user.status !== 'deactivated') {
     const token = randomToken(32);
-    db.prepare(
-      `INSERT INTO account_tokens (id, user_id, token_hash, purpose, expires_at, created_at)
-       VALUES (?, ?, ?, 'password_reset', ?, ?)`
-    ).run(newId(), user.id, sha256(token), new Date(Date.now() + 60 * 60 * 1000).toISOString(), now());
+    await db
+      .prepare(
+        `INSERT INTO account_tokens (id, user_id, token_hash, purpose, expires_at, created_at)
+         VALUES (?, ?, ?, 'password_reset', ?, ?)`
+      )
+      .run(newId(), user.id, sha256(token), new Date(Date.now() + 60 * 60 * 1000).toISOString(), now());
     const link = `${appUrl(req)}/reset-password?token=${token}`;
     await sendMail({
       to: user.email,
@@ -376,7 +380,7 @@ router.post('/forgot-password', resetLimiter, async (req, res) => {
       text: `Use this link within 60 minutes to reset your CIRCA password: ${link}`,
       html: `<p>Use the link below within 60 minutes to reset your CIRCA password.</p><p><a href="${link}">Reset password</a></p>`,
     });
-    audit(req, { action: 'auth.password_reset.requested', entity: 'user', entityId: user.id, actor: user });
+    await audit(req, { action: 'auth.password_reset.requested', entity: 'user', entityId: user.id, actor: user });
   }
   res.json({
     ok: true,
@@ -384,25 +388,25 @@ router.post('/forgot-password', resetLimiter, async (req, res) => {
   });
 });
 
-router.post('/reset-password', resetLimiter, (req, res) => {
+router.post('/reset-password', resetLimiter, async (req, res) => {
   const token = clean(req.body.token, 200);
   const password = String(req.body.password || '');
-  const passwordError = validatePassword(password);
+  const passwordError = await validatePassword(password);
   if (passwordError) return bad(res, 400, passwordError, 'WEAK_PASSWORD');
   if (password !== String(req.body.confirm_password || '')) return bad(res, 400, 'Passwords do not match.');
-  const row = db.prepare("SELECT * FROM account_tokens WHERE token_hash = ? AND purpose = 'password_reset'").get(sha256(token));
+  const row = await db.prepare("SELECT * FROM account_tokens WHERE token_hash = ? AND purpose = 'password_reset'").get(sha256(token));
   if (!row || row.consumed_at) return bad(res, 400, 'This reset link is not valid.', 'TOKEN_INVALID');
   if (new Date(row.expires_at).getTime() < Date.now()) return bad(res, 410, 'This reset link has expired.', 'TOKEN_EXPIRED');
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
+  const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
   if (!user) return bad(res, 400, 'This reset link is not valid.');
-  db.prepare('UPDATE users SET password_hash = ?, updated_at = ?, failed_attempts = 0 WHERE id = ?').run(
+  await db.prepare('UPDATE users SET password_hash = ?, updated_at = ?, failed_attempts = 0 WHERE id = ?').run(
     hashPassword(password),
     now(),
     user.id
   );
-  db.prepare('UPDATE account_tokens SET consumed_at = ? WHERE id = ?').run(now(), row.id);
-  revokeUserSessions(user.id);
-  audit(req, { action: 'auth.password_reset.completed', entity: 'user', entityId: user.id, actor: user });
+  await db.prepare('UPDATE account_tokens SET consumed_at = ? WHERE id = ?').run(now(), row.id);
+  await revokeUserSessions(user.id);
+  await audit(req, { action: 'auth.password_reset.completed', entity: 'user', entityId: user.id, actor: user });
   res.json({ ok: true });
 });
 
@@ -412,13 +416,15 @@ router.post('/reset-password', resetLimiter, (req, res) => {
 router.post('/request-profile-link', resetLimiter, async (req, res) => {
   const email = clean(req.body.email, 200).toLowerCase();
   if (!isEmail(email)) return bad(res, 400, 'Enter a valid email address.');
-  const user = findUserByEmail(email);
+  const user = await findUserByEmail(email);
   if (user && user.status !== 'deactivated') {
     const token = randomToken(32);
-    db.prepare(
-      `INSERT INTO profile_update_tokens (id, user_id, token_hash, expires_at, created_at)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run(newId(), user.id, sha256(token), new Date(Date.now() + 60 * 60 * 1000).toISOString(), now());
+    await db
+      .prepare(
+        `INSERT INTO profile_update_tokens (id, user_id, token_hash, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(newId(), user.id, sha256(token), new Date(Date.now() + 60 * 60 * 1000).toISOString(), now());
     const link = `${appUrl(req)}/update-details?token=${token}`;
     await sendMail({
       to: user.email,
@@ -426,7 +432,7 @@ router.post('/request-profile-link', resetLimiter, async (req, res) => {
       text: `Use this link within 60 minutes to review and correct the details on your CIRCA account: ${link}\n\nIf you did not ask for this, you can ignore this email.`,
       html: `<p>Use the link below within 60 minutes to review and correct the details on your CIRCA account.</p><p><a href="${link}">Update my details</a></p><p>If you did not ask for this, you can ignore this email.</p>`,
     });
-    audit(req, { action: 'auth.profile_link.requested', entity: 'user', entityId: user.id, actor: user });
+    await audit(req, { action: 'auth.profile_link.requested', entity: 'user', entityId: user.id, actor: user });
   }
   res.json({
     ok: true,
@@ -434,18 +440,18 @@ router.post('/request-profile-link', resetLimiter, async (req, res) => {
   });
 });
 
-function loadProfileLinkToken(token) {
+async function loadProfileLinkToken(token) {
   if (!token) return null;
-  const row = db.prepare('SELECT * FROM profile_update_tokens WHERE token_hash = ?').get(sha256(token));
+  const row = await db.prepare('SELECT * FROM profile_update_tokens WHERE token_hash = ?').get(sha256(token));
   if (!row || row.consumed_at) return null;
   if (new Date(row.expires_at).getTime() < Date.now()) return null;
   return row;
 }
 
-router.get('/profile-link/:token', (req, res) => {
-  const row = loadProfileLinkToken(clean(req.params.token, 200));
+router.get('/profile-link/:token', async (req, res) => {
+  const row = await loadProfileLinkToken(clean(req.params.token, 200));
   if (!row) return bad(res, 410, 'This update link is not valid or has expired. Request a new one.', 'TOKEN_INVALID');
-  const user = db
+  const user = await db
     .prepare(
       `SELECT u.*, s.name AS school_name FROM users u LEFT JOIN schools s ON s.id = u.school_id WHERE u.id = ?`
     )
@@ -465,10 +471,10 @@ router.get('/profile-link/:token', (req, res) => {
   });
 });
 
-router.post('/profile-update', resetLimiter, (req, res) => {
-  const row = loadProfileLinkToken(clean(req.body.token, 200));
+router.post('/profile-update', resetLimiter, async (req, res) => {
+  const row = await loadProfileLinkToken(clean(req.body.token, 200));
   if (!row) return bad(res, 410, 'This update link is not valid or has expired. Request a new one.', 'TOKEN_INVALID');
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
+  const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
   if (!user || !['active', 'invited'].includes(user.status)) {
     return bad(res, 403, 'This account is not available. Contact your school administrator or CIRCA Academy.');
   }
@@ -477,21 +483,21 @@ router.post('/profile-update', resetLimiter, (req, res) => {
   const phone = clean(req.body.phone, 40);
   if (fullName.length < 2) return bad(res, 400, 'Enter your full name.', 'INVALID_NAME');
   if (!isEmail(email)) return bad(res, 400, 'Enter a valid email address.', 'INVALID_EMAIL');
-  const clash = db.prepare('SELECT id FROM users WHERE lower(email) = lower(?) AND id <> ?').get(email, user.id);
+  const clash = await db.prepare('SELECT id FROM users WHERE lower(email) = lower(?) AND id <> ?').get(email, user.id);
   if (clash) return bad(res, 409, 'Another CIRCA account already uses that email address.', 'EMAIL_TAKEN');
 
   const emailChanged = email !== String(user.email).toLowerCase();
-  db.prepare('UPDATE users SET full_name = ?, email = ?, phone = ?, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE users SET full_name = ?, email = ?, phone = ?, updated_at = ? WHERE id = ?').run(
     fullName,
     email,
     phone || null,
     now(),
     user.id
   );
-  db.prepare('UPDATE profile_update_tokens SET consumed_at = ? WHERE id = ?').run(now(), row.id);
+  await db.prepare('UPDATE profile_update_tokens SET consumed_at = ? WHERE id = ?').run(now(), row.id);
   // A changed address is a change of identity, so every existing session is closed.
-  if (emailChanged) revokeUserSessions(user.id);
-  audit(req, {
+  if (emailChanged) await revokeUserSessions(user.id);
+  await audit(req, {
     action: 'auth.profile.updated',
     entity: 'user',
     entityId: user.id,
@@ -502,20 +508,20 @@ router.post('/profile-update', resetLimiter, (req, res) => {
   res.json({ ok: true, email_changed: emailChanged, email });
 });
 
-router.post('/change-password', requireAuth, (req, res) => {
+router.post('/change-password', requireAuth, async (req, res) => {
   const current = String(req.body.current_password || '');
   const next = String(req.body.new_password || '');
   if (!verifyPassword(current, req.user.password_hash)) return bad(res, 401, 'Your current password is incorrect.');
-  const passwordError = validatePassword(next);
+  const passwordError = await validatePassword(next);
   if (passwordError) return bad(res, 400, passwordError, 'WEAK_PASSWORD');
   if (next !== String(req.body.confirm_password || '')) return bad(res, 400, 'Passwords do not match.');
-  db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?').run(
+  await db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?').run(
     hashPassword(next),
     now(),
     req.user.id
   );
-  revokeUserSessions(req.user.id, req.sessionTokenHash);
-  audit(req, { action: 'auth.password.changed', entity: 'user', entityId: req.user.id });
+  await revokeUserSessions(req.user.id, req.sessionTokenHash);
+  await audit(req, { action: 'auth.password.changed', entity: 'user', entityId: req.user.id });
   res.json({ ok: true });
 });
 

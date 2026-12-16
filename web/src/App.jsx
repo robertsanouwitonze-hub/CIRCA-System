@@ -9,6 +9,7 @@ import Landing from './pages/Landing';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import Activate from './pages/Activate';
+import AcademyJoin from './pages/AcademyJoin';
 import ForgotPassword from './pages/ForgotPassword';
 import ResetPassword from './pages/ResetPassword';
 import UpdateDetails from './pages/UpdateDetails';
@@ -23,6 +24,7 @@ import AcademyAnalytics from './pages/academy/Analytics';
 import AcademyStaff from './pages/academy/Staff';
 import AcademyAudit from './pages/academy/Audit';
 import AcademySettings from './pages/academy/Settings';
+import AcademyEmailDelivery from './pages/academy/EmailDelivery';
 
 import SchoolOverview from './pages/school/Overview';
 import SchoolStaff from './pages/school/Staff';
@@ -98,6 +100,7 @@ export default function App() {
       <Route path="/" element={<Landing />} />
       <Route path="/login" element={<Login />} />
       <Route path="/login/:portal" element={<Login />} />
+      <Route path="/academy/join" element={<AcademyJoin />} />
       <Route path="/register" element={<Register />} />
       <Route path="/activate" element={<Activate />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
@@ -176,6 +179,14 @@ export default function App() {
           element={
             <Gate portal="academy" permission="settings.manage">
               <AcademySettings />
+            </Gate>
+          }
+        />
+        <Route
+          path="/academy/email"
+          element={
+            <Gate portal="academy" permission="settings.manage">
+              <AcademyEmailDelivery />
             </Gate>
           }
         />

@@ -15,7 +15,7 @@ router.use(requireAuth, requirePortal('parent'));
 
 const sid = (req) => req.user.school_id;
 
-function linkedChild(req, studentId) {
+async function linkedChild(req, studentId) {
   return db
     .prepare(
       `SELECT s.*, c.name AS classroom_name, ps.relationship
@@ -26,8 +26,8 @@ function linkedChild(req, studentId) {
     .get(req.user.id, studentId, sid(req));
 }
 
-router.get('/overview', (req, res) => {
-  const children = db
+router.get('/overview', async (req, res) => {
+  const children = await db
     .prepare(
       `SELECT s.id, s.student_code, s.first_name, s.last_name, s.status, c.name AS classroom_name, ps.relationship
        FROM parent_student ps JOIN students s ON s.id = ps.student_id
@@ -36,14 +36,14 @@ router.get('/overview', (req, res) => {
     )
     .all(req.user.id);
   const attendance = children.length
-    ? db
+    ? await db
         .prepare(
           `SELECT a.status, COUNT(*) AS c FROM attendance a WHERE a.student_id IN (${children.map(() => '?').join(',')})
            AND a.date >= ? GROUP BY a.status`
         )
         .all(...children.map((c) => c.id), new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10))
     : [];
-  const announcements = db
+  const announcements = await db
     .prepare(
       `SELECT id, title, body, author_name, created_at FROM announcements
        WHERE (school_id = ? OR school_id IS NULL) AND audience IN ('all','parents')
@@ -51,21 +51,21 @@ router.get('/overview', (req, res) => {
     )
     .all(sid(req));
   const pendingPermissions = children.length
-    ? db
+    ? await db
         .prepare(
           `SELECT pr.*, s.first_name, s.last_name FROM permission_requests pr JOIN students s ON s.id = pr.student_id
            WHERE pr.requested_by = ? AND pr.status = 'pending' ORDER BY pr.created_at DESC LIMIT 5`
         )
         .all(req.user.id)
     : [];
-  const unread = db
+  const unread = (await db
     .prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND read_at IS NULL')
-    .get(req.user.id).c;
+    .get(req.user.id)).c;
   res.json({ children, attendance_last_30_days: attendance, announcements, pending_permissions: pendingPermissions, unread_notifications: unread });
 });
 
-router.get('/children', (req, res) => {
-  const children = db
+router.get('/children', async (req, res) => {
+  const children = await db
     .prepare(
       `SELECT s.id, s.student_code, s.sdms_id, s.first_name, s.last_name, s.gender, s.date_of_birth, s.status,
         c.name AS classroom_name, ps.relationship, ps.verified
@@ -77,28 +77,28 @@ router.get('/children', (req, res) => {
   res.json({ children });
 });
 
-router.get('/children/:id', (req, res) => {
-  const child = linkedChild(req, req.params.id);
+router.get('/children/:id', async (req, res) => {
+  const child = await linkedChild(req, req.params.id);
   if (!child) return bad(res, 404, 'This student is not linked to your account.');
-  const attendance = db
+  const attendance = await db
     .prepare('SELECT status, COUNT(*) AS c FROM attendance WHERE student_id = ? AND date >= ? GROUP BY status')
     .all(child.id, new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10));
-  const recentAttendance = db
+  const recentAttendance = await db
     .prepare('SELECT date, status, note FROM attendance WHERE student_id = ? ORDER BY date DESC LIMIT 15')
     .all(child.id);
-  const academics = db
+  const academics = await db
     .prepare('SELECT subject_name, term, score, grade, remarks, created_at FROM academic_records WHERE student_id = ? ORDER BY created_at DESC LIMIT 30')
     .all(child.id);
-  const permissions = db
+  const permissions = await db
     .prepare('SELECT * FROM permission_requests WHERE student_id = ? ORDER BY created_at DESC LIMIT 15')
     .all(child.id);
-  const announcements = db
+  const announcements = await db
     .prepare(
       `SELECT id, title, body, author_name, created_at FROM announcements
        WHERE (school_id = ? OR school_id IS NULL) AND audience IN ('all','parents') ORDER BY created_at DESC LIMIT 10`
     )
     .all(sid(req));
-  audit(req, { action: 'parent.child.viewed', entity: 'student', entityId: child.id });
+  await audit(req, { action: 'parent.child.viewed', entity: 'student', entityId: child.id });
   res.json({
     student: {
       id: child.id,
@@ -120,18 +120,18 @@ router.get('/children/:id', (req, res) => {
   });
 });
 
-router.get('/children/:id/attendance', (req, res) => {
-  const child = linkedChild(req, req.params.id);
+router.get('/children/:id/attendance', async (req, res) => {
+  const child = await linkedChild(req, req.params.id);
   if (!child) return bad(res, 404, 'This student is not linked to your account.');
   const from = clean(req.query.from, 20);
   if (from && !isIsoDate(from)) return bad(res, 400, 'Select a valid date.');
-  const rows = db
+  const rows = await db
     .prepare('SELECT date, status, note FROM attendance WHERE student_id = ? AND date >= ? ORDER BY date DESC LIMIT 120')
     .all(child.id, from || '0000-01-01');
   res.json({ student: { id: child.id, first_name: child.first_name, last_name: child.last_name }, attendance: rows });
 });
 
-router.patch('/profile', (req, res) => {
+router.patch('/profile', async (req, res) => {
   const updates = [];
   const params = [];
   if (req.body.full_name !== undefined) {
@@ -149,13 +149,13 @@ router.patch('/profile', (req, res) => {
   if (!updates.length) return bad(res, 400, 'No changes supplied.');
   updates.push('updated_at = ?');
   params.push(now(), req.user.id);
-  db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...params);
-  audit(req, { action: 'parent.profile.updated', entity: 'user', entityId: req.user.id });
+  await db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+  await audit(req, { action: 'parent.profile.updated', entity: 'user', entityId: req.user.id });
   res.json({ ok: true });
 });
 
-router.get('/announcements', (req, res) => {
-  const announcements = db
+router.get('/announcements', async (req, res) => {
+  const announcements = await db
     .prepare(
       `SELECT a.*, s.name AS school_name FROM announcements a LEFT JOIN schools s ON s.id = a.school_id
        WHERE (a.school_id = ? OR a.school_id IS NULL) AND a.audience IN ('all','parents')
@@ -165,8 +165,8 @@ router.get('/announcements', (req, res) => {
   res.json({ announcements });
 });
 
-router.get('/permissions', (req, res) => {
-  const rows = db
+router.get('/permissions', async (req, res) => {
+  const rows = await db
     .prepare(
       `SELECT pr.*, s.first_name, s.last_name, s.student_code, du.full_name AS decided_by_name
        FROM permission_requests pr JOIN students s ON s.id = pr.student_id
@@ -177,10 +177,10 @@ router.get('/permissions', (req, res) => {
   res.json({ permissions: rows, types: PERMISSION_TYPES });
 });
 
-router.post('/permissions', (req, res) => {
+router.post('/permissions', async (req, res) => {
   const missing = missingFields(req.body, ['student_id', 'type', 'reason', 'start_date', 'end_date']);
   if (missing.length) return bad(res, 400, 'Complete the child, type, reason and dates.');
-  const child = linkedChild(req, clean(req.body.student_id, 60));
+  const child = await linkedChild(req, clean(req.body.student_id, 60));
   if (!child) return bad(res, 404, 'This student is not linked to your account.');
   const type = clean(req.body.type, 40);
   if (!PERMISSION_TYPES.includes(type)) return bad(res, 400, 'Select a valid permission type.');
@@ -189,11 +189,11 @@ router.post('/permissions', (req, res) => {
   if (!isIsoDate(start) || !isIsoDate(end)) return bad(res, 400, 'Select valid start and end dates.');
   if (end < start) return bad(res, 400, 'The end date cannot be before the start date.');
   const id = newId();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO permission_requests (id, school_id, student_id, type, reason, start_date, end_date, status, requested_by, requested_by_role, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 'parent', ?, ?)`
   ).run(id, sid(req), child.id, type, clean(req.body.reason, 2000), start, end, req.user.id, now(), now());
-  audit(req, { action: 'permission.requested', entity: 'permission_request', entityId: id, metadata: { student_id: child.id, type } });
+  await audit(req, { action: 'permission.requested', entity: 'permission_request', entityId: id, metadata: { student_id: child.id, type } });
   notifySchoolOwner(sid(req), {
     type: 'permission_requested',
     title: 'New permission request',
@@ -211,14 +211,14 @@ router.post('/permissions', (req, res) => {
   res.status(201).json({ id });
 });
 
-router.post('/permissions/:id/cancel', (req, res) => {
-  const request = db
+router.post('/permissions/:id/cancel', async (req, res) => {
+  const request = await db
     .prepare('SELECT * FROM permission_requests WHERE id = ? AND school_id = ? AND requested_by = ?')
     .get(req.params.id, sid(req), req.user.id);
   if (!request) return bad(res, 404, 'Permission request not found.');
   if (request.status !== 'pending') return bad(res, 409, 'Only pending requests can be cancelled.');
-  db.prepare("UPDATE permission_requests SET status = 'cancelled', updated_at = ? WHERE id = ?").run(now(), request.id);
-  audit(req, { action: 'permission.cancelled', entity: 'permission_request', entityId: request.id });
+  await db.prepare("UPDATE permission_requests SET status = 'cancelled', updated_at = ? WHERE id = ?").run(now(), request.id);
+  await audit(req, { action: 'permission.cancelled', entity: 'permission_request', entityId: request.id });
   res.json({ ok: true });
 });
 

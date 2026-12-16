@@ -17,40 +17,40 @@ function audienceFor(user) {
   return ['all', 'staff'];
 }
 
-router.get('/notifications', (req, res) => {
+router.get('/notifications', async (req, res) => {
   const { limit } = paginate(req.query);
-  const notifications = db
+  const notifications = await db
     .prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT ?')
     .all(req.user.id, limit);
-  const unread = db
+  const unread = (await db
     .prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND read_at IS NULL')
-    .get(req.user.id).c;
+    .get(req.user.id)).c;
   res.json({ notifications, unread });
 });
 
-router.post('/notifications/:id/read', (req, res) => {
-  const row = db.prepare('SELECT id FROM notifications WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+router.post('/notifications/:id/read', async (req, res) => {
+  const row = await db.prepare('SELECT id FROM notifications WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
   if (!row) return bad(res, 404, 'Notification not found.');
-  db.prepare('UPDATE notifications SET read_at = ? WHERE id = ?').run(now(), row.id);
+  await db.prepare('UPDATE notifications SET read_at = ? WHERE id = ?').run(now(), row.id);
   res.json({ ok: true });
 });
 
-router.post('/notifications/read-all', (req, res) => {
-  db.prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL').run(now(), req.user.id);
+router.post('/notifications/read-all', async (req, res) => {
+  await db.prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL').run(now(), req.user.id);
   res.json({ ok: true });
 });
 
-router.get('/announcements', (req, res) => {
+router.get('/announcements', async (req, res) => {
   const audience = audienceFor(req.user);
   if (req.user.portal === 'academy') {
     return res.json({
-      announcements: db
+      announcements: await db
         .prepare('SELECT * FROM announcements WHERE school_id IS NULL ORDER BY created_at DESC LIMIT 50')
         .all(),
     });
   }
   const placeholders = audience.map(() => '?').join(',');
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT a.*, s.name AS school_name FROM announcements a LEFT JOIN schools s ON s.id = a.school_id
        WHERE (a.school_id = ? OR a.school_id IS NULL) AND a.audience IN (${placeholders})
@@ -60,7 +60,7 @@ router.get('/announcements', (req, res) => {
   res.json({ announcements: rows });
 });
 
-router.post('/announcements', (req, res) => {
+router.post('/announcements', async (req, res) => {
   const missing = missingFields(req.body, ['title', 'body']);
   if (missing.length) return bad(res, 400, 'Enter a title and message.');
   const title = clean(req.body.title, 160);
@@ -68,7 +68,7 @@ router.post('/announcements', (req, res) => {
   if (req.user.portal === 'academy') {
     if (!req.user.is_academy_owner) return bad(res, 403, 'Only the Academy owner can publish platform announcements.');
     const id = newId();
-    db.prepare('INSERT INTO announcements (id, school_id, title, body, audience, author_id, author_name, created_at) VALUES (?, NULL, ?, ?, ?, ?, ?, ?)').run(
+    await db.prepare('INSERT INTO announcements (id, school_id, title, body, audience, author_id, author_name, created_at) VALUES (?, NULL, ?, ?, ?, ?, ?, ?)').run(
       id,
       title,
       body,
@@ -77,7 +77,7 @@ router.post('/announcements', (req, res) => {
       req.user.full_name,
       now()
     );
-    audit(req, { action: 'platform.announcement.published', entity: 'announcement', entityId: id });
+    await audit(req, { action: 'platform.announcement.published', entity: 'announcement', entityId: id });
     return res.status(201).json({ id });
   }
   if (!hasPermission(req.user, 'announcements.manage')) {
@@ -87,7 +87,7 @@ router.post('/announcements', (req, res) => {
   const audience = clean(req.body.audience, 20) || 'all';
   if (!['all', 'staff', 'teachers', 'parents'].includes(audience)) return bad(res, 400, 'Select a valid audience.');
   const id = newId();
-  db.prepare('INSERT INTO announcements (id, school_id, title, body, audience, author_id, author_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+  await db.prepare('INSERT INTO announcements (id, school_id, title, body, audience, author_id, author_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
     id,
     req.user.school_id,
     title,
@@ -97,26 +97,26 @@ router.post('/announcements', (req, res) => {
     req.user.full_name,
     now()
   );
-  audit(req, { action: 'school.announcement.published', entity: 'announcement', entityId: id, metadata: { audience } });
+  await audit(req, { action: 'school.announcement.published', entity: 'announcement', entityId: id, metadata: { audience } });
   res.status(201).json({ id });
 });
 
-router.get('/directory', (req, res) => {
+router.get('/directory', async (req, res) => {
   if (req.user.portal === 'academy') {
     return res.json({
-      contacts: db
+      contacts: (await db
         .prepare("SELECT id, full_name, role FROM users WHERE portal = 'academy' AND status = 'active' AND id <> ?")
-        .all(req.user.id)
+        .all(req.user.id))
         .map((u) => ({ ...u, role_label: u.role === 'academy_owner' ? 'Academy Owner' : 'Platform Staff' })),
     });
   }
-  const contacts = db
+  const contacts = (await db
     .prepare(
       `SELECT id, full_name, role FROM users WHERE school_id = ? AND status = 'active' AND id <> ?
        AND (${req.user.portal === 'parent' ? "role IN ('school_owner','teacher','academic_staff')" : "role <> 'parent' OR role = 'parent'"})
        ORDER BY role, full_name`
     )
-    .all(req.user.school_id, req.user.id)
+    .all(req.user.school_id, req.user.id))
     .map((u) => ({ ...u, role_label: SCHOOL_ROLE_LABELS[u.role] || u.role }));
   res.json({ contacts });
 });
@@ -130,8 +130,8 @@ function canMessage(req, other) {
   return true;
 }
 
-router.get('/messages', (req, res) => {
-  const rows = db
+router.get('/messages', async (req, res) => {
+  const rows = await db
     .prepare(
       `SELECT * FROM messages WHERE sender_id = ? OR recipient_id = ? ORDER BY created_at DESC LIMIT 200`
     )
@@ -158,14 +158,14 @@ router.get('/messages', (req, res) => {
   res.json({ threads: Array.from(threads.values()) });
 });
 
-router.get('/messages/thread/:threadId', (req, res) => {
-  const messages = db
+router.get('/messages/thread/:threadId', async (req, res) => {
+  const messages = await db
     .prepare(
       `SELECT * FROM messages WHERE thread_id = ? AND (sender_id = ? OR recipient_id = ?) ORDER BY created_at`
     )
     .all(req.params.threadId, req.user.id, req.user.id);
   if (!messages.length) return bad(res, 404, 'Conversation not found.');
-  db.prepare('UPDATE messages SET read_at = ? WHERE thread_id = ? AND recipient_id = ? AND read_at IS NULL').run(
+  await db.prepare('UPDATE messages SET read_at = ? WHERE thread_id = ? AND recipient_id = ? AND read_at IS NULL').run(
     now(),
     req.params.threadId,
     req.user.id
@@ -173,13 +173,13 @@ router.get('/messages/thread/:threadId', (req, res) => {
   res.json({ messages });
 });
 
-router.post('/messages', (req, res) => {
+router.post('/messages', async (req, res) => {
   const missing = missingFields(req.body, ['recipient_id', 'body']);
   if (missing.length) return bad(res, 400, 'Choose a recipient and write a message.');
-  const recipient = db.prepare('SELECT * FROM users WHERE id = ?').get(clean(req.body.recipient_id, 60));
+  const recipient = await db.prepare('SELECT * FROM users WHERE id = ?').get(clean(req.body.recipient_id, 60));
   if (!canMessage(req, recipient)) return bad(res, 403, 'You cannot message this account.');
   const id = newId();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO messages (id, school_id, thread_id, sender_id, sender_name, recipient_id, recipient_name, subject, body, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
@@ -203,22 +203,22 @@ router.post('/messages', (req, res) => {
     link: `/messages?thread=${id}`,
     emailTo: recipient.email,
   }).catch(() => {});
-  audit(req, { action: 'message.sent', entity: 'message', entityId: id, metadata: { recipient: recipient.id } });
+  await audit(req, { action: 'message.sent', entity: 'message', entityId: id, metadata: { recipient: recipient.id } });
   res.status(201).json({ id, thread_id: id });
 });
 
-router.post('/messages/thread/:threadId/reply', (req, res) => {
+router.post('/messages/thread/:threadId/reply', async (req, res) => {
   const body = clean(req.body.body, 5000);
   if (!body) return bad(res, 400, 'Write a message.');
-  const messages = db
+  const messages = await db
     .prepare('SELECT * FROM messages WHERE thread_id = ? AND (sender_id = ? OR recipient_id = ?) ORDER BY created_at')
     .all(req.params.threadId, req.user.id, req.user.id);
   if (!messages.length) return bad(res, 404, 'Conversation not found.');
   const otherId = messages[messages.length - 1].sender_id === req.user.id ? messages[messages.length - 1].recipient_id : messages[messages.length - 1].sender_id;
-  const recipient = db.prepare('SELECT * FROM users WHERE id = ?').get(otherId);
+  const recipient = await db.prepare('SELECT * FROM users WHERE id = ?').get(otherId);
   if (!canMessage(req, recipient)) return bad(res, 403, 'You cannot message this account.');
   const id = newId();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO messages (id, school_id, thread_id, sender_id, sender_name, recipient_id, recipient_name, subject, body, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
