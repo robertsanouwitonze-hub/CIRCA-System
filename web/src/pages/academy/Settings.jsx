@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Save, Settings as SettingsIcon } from 'lucide-react';
 import { api } from '../../lib/api';
 import { formatDateTime, titleCase } from '../../lib/format';
@@ -174,8 +175,11 @@ export default function Settings() {
 
       {!emailConfigured && (
         <Alert tone="warning" title="Email delivery is unavailable." className="mb-5">
-          The email service is not configured. Activation and invitation emails cannot be sent — links must be shared
-          with schools and staff through a secure channel instead.
+          No mail server is configured, so verification, activation and invitation emails cannot be sent.{' '}
+          <Link to="/academy/email" className="font-semibold underline">
+            Configure email delivery
+          </Link>
+          .
         </Alert>
       )}
 

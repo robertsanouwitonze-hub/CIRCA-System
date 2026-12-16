@@ -23,6 +23,7 @@ import AcademyAnalytics from './pages/academy/Analytics';
 import AcademyStaff from './pages/academy/Staff';
 import AcademyAudit from './pages/academy/Audit';
 import AcademySettings from './pages/academy/Settings';
+import AcademyEmailDelivery from './pages/academy/EmailDelivery';
 
 import SchoolOverview from './pages/school/Overview';
 import SchoolStaff from './pages/school/Staff';
@@ -176,6 +177,14 @@ export default function App() {
           element={
             <Gate portal="academy" permission="settings.manage">
               <AcademySettings />
+            </Gate>
+          }
+        />
+        <Route
+          path="/academy/email"
+          element={
+            <Gate portal="academy" permission="settings.manage">
+              <AcademyEmailDelivery />
             </Gate>
           }
         />

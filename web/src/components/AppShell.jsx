@@ -15,6 +15,7 @@ import {
   LayoutDashboard,
   Link2,
   LogOut,
+  Mail,
   Megaphone,
   Menu,
   MessageSquare,
@@ -45,6 +46,7 @@ function navFor(user) {
       { to: '/academy/staff', label: 'Platform staff', icon: Users, show: user.is_academy_owner || can('staff.manage') },
       { to: '/academy/audit', label: 'Audit logs', icon: ScrollText, show: user.is_academy_owner || can('audit.read') },
       { to: '/academy/settings', label: 'Platform settings', icon: Settings, show: user.is_academy_owner || can('settings.manage') },
+      { to: '/academy/email', label: 'Email delivery', icon: Mail, show: user.is_academy_owner || can('settings.manage') },
       { to: '/messages', label: 'Messages', icon: MessageSquare },
     ];
   }

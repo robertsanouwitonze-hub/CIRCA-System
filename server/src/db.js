@@ -437,6 +437,19 @@ CREATE TABLE IF NOT EXISTS contact_messages (
   created_at TEXT NOT NULL
 );
 
+-- Every outbound email attempt is recorded so delivery can be inspected from the
+-- Academy portal instead of guessed at.
+CREATE TABLE IF NOT EXISTS email_deliveries (
+  id TEXT PRIMARY KEY,
+  to_email TEXT NOT NULL,
+  subject TEXT,
+  kind TEXT,
+  status TEXT NOT NULL CHECK (status IN ('delivered','failed','not_configured')),
+  detail TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_email_deliveries_created ON email_deliveries(created_at);
+
 CREATE TRIGGER IF NOT EXISTS audit_logs_no_update
 BEFORE UPDATE ON audit_logs
 BEGIN SELECT RAISE(ABORT, 'audit logs are append-only'); END;

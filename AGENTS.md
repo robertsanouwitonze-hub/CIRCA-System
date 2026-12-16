@@ -23,6 +23,12 @@
   scripts that log in as the owner repeatedly must wait between attempts.
 - Mailpit is reachable from the browser at `/mailpit` through a Vite dev proxy.
   That proxy is development-only and absent from production builds.
+- Outbound mail is configured at Academy → Email delivery
+  (`/api/academy/email-settings`). Saved settings live in `platform_settings` with
+  the password AES-256-GCM encrypted under a key beside the database
+  (`mail.key`, or `MAIL_SECRET_KEY`), and they override `SMTP_*` / `MAIL_FROM`
+  until "Use host environment" clears them. Every send attempt, including
+  failures, is recorded in `email_deliveries` and listed on that page.
 - The Academy owner is provisioned from `ACADEMY_OWNER_EMAIL` /
   `ACADEMY_OWNER_PASSWORD` at first boot. A changed owner email/name is applied on
   the next API start, and a new configured password is applied once per new value

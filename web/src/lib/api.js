@@ -98,6 +98,9 @@ export const api = {
     audit: (params) => get('/academy/audit', params),
     settings: () => get('/academy/settings'),
     updateSettings: (body) => put('/academy/settings', body),
+    emailSettings: () => get('/academy/email-settings'),
+    updateEmailSettings: (body) => put('/academy/email-settings', body),
+    testEmailSettings: (body) => post('/academy/email-settings/test', body),
     health: () => get('/academy/health'),
   },
   school: {

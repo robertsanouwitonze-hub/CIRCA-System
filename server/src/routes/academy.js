@@ -13,7 +13,16 @@ const {
   revokeUserSessions,
   ACADEMY_PERMISSION_LABELS,
 } = require('../auth');
-const { sendMail, isConfigured } = require('../mail');
+const {
+  sendMail,
+  isConfigured,
+  publicConfig: publicMailConfig,
+  saveMailConfig,
+  resetMailConfig,
+  sendTestEmail,
+  listDeliveries,
+  deliverySummary,
+} = require('../mail');
 const { notifyAcademy, notifySchoolOwner } = require('../lib/notify');
 const { audit, listAudit } = require('../audit');
 const { clean, isEmail, missingFields, bad, paginate, appUrl, maskEmail } = require('../lib/validate');
@@ -581,10 +590,18 @@ router.get('/audit', requireAcademyPermission('audit.read'), (req, res) => {
   res.json(result);
 });
 
+// SMTP settings live in their own endpoint and are never part of the general
+// settings payload, so stored credentials cannot leak through it.
+function publicSettings() {
+  const settings = allSettings();
+  for (const key of Object.keys(settings)) if (key.startsWith('mail_')) delete settings[key];
+  return settings;
+}
+
 router.get('/settings', requireAcademyPermission('settings.manage'), (req, res) => {
   const owner = db.prepare('SELECT email FROM users WHERE is_academy_owner = 1').get();
   res.json({
-    settings: allSettings(),
+    settings: publicSettings(),
     academy_owner_email: owner ? maskEmail(owner.email) : null,
     email_service_configured: isConfigured(),
   });
@@ -625,8 +642,62 @@ router.put('/settings', requireAcademyPermission('settings.manage'), (req, res) 
   }
   if (!Object.keys(changes).length) return bad(res, 400, 'No settings supplied.');
   audit(req, { action: 'platform.settings.updated', entity: 'platform_settings', metadata: { changes } });
-  res.json({ settings: allSettings() });
+  res.json({ settings: publicSettings() });
 });
+
+router.get('/email-settings', requireAcademyPermission('settings.manage'), (req, res) => {
+  res.json({
+    config: publicMailConfig(),
+    deliveries: listDeliveries(20),
+    summary: deliverySummary(),
+  });
+});
+
+router.put('/email-settings', requireAcademyPermission('settings.manage'), (req, res) => {
+  if (req.body.reset === true) {
+    const config = resetMailConfig();
+    audit(req, { action: 'platform.email_settings.reset', entity: 'platform_settings' });
+    return res.json({ config });
+  }
+  let config;
+  try {
+    config = saveMailConfig(req.body);
+  } catch (err) {
+    return bad(res, 400, err.message);
+  }
+  audit(req, {
+    action: 'platform.email_settings.updated',
+    entity: 'platform_settings',
+    metadata: { host: config.host, port: config.port, secure: config.secure, user: config.user, from: config.from },
+  });
+  res.json({ config });
+});
+
+router.post(
+  '/email-settings/test',
+  requireAcademyPermission('settings.manage'),
+  ah(async (req, res) => {
+    const owner = db.prepare('SELECT email FROM users WHERE is_academy_owner = 1').get();
+    const to = clean(req.body.to, 200).toLowerCase() || (owner ? String(owner.email).toLowerCase() : '');
+    if (!isEmail(to)) return bad(res, 400, 'Enter a valid email address to send the test to.');
+    const result = await sendTestEmail(to);
+    audit(req, { action: 'platform.email_settings.tested', entity: 'platform_settings', metadata: { to: maskEmail(to), status: result.status } });
+    if (!result.delivered) {
+      return res.status(502).json({
+        error:
+          result.reason === 'email_notifications_disabled'
+            ? 'Email notifications are switched off in platform settings, so the test was not sent.'
+            : result.reason === 'email_not_configured'
+              ? 'No SMTP server is configured yet. Save your mail server details first.'
+              : 'The mail server did not accept the test message.',
+        code: 'EMAIL_TEST_FAILED',
+        detail: result.error || result.reason || null,
+        config: publicMailConfig(),
+      });
+    }
+    res.json({ ok: true, to: maskEmail(to), status: result.status });
+  })
+);
 
 router.get('/health', requireAcademyPermission('platform.health'), (req, res) => {
   let database = 'operational';
