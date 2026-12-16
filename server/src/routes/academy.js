@@ -49,48 +49,48 @@ function monthKeys(from, to) {
   return keys;
 }
 
-function schoolCounts() {
-  const rows = db.prepare('SELECT status, COUNT(*) AS c FROM schools GROUP BY status').all();
+async function schoolCounts() {
+  const rows = await db.prepare('SELECT status, COUNT(*) AS c FROM schools GROUP BY status').all();
   const counts = { pending: 0, approved: 0, active: 0, suspended: 0, rejected: 0, archived: 0 };
   for (const row of rows) counts[row.status] = row.c;
   return counts;
 }
 
-router.get('/overview', (req, res) => {
-  const counts = schoolCounts();
+router.get('/overview', async (req, res) => {
+  const counts = await schoolCounts();
   const totalSchools = Object.values(counts).reduce((a, b) => a + b, 0);
-  const pendingApplications = db
+  const pendingApplications = (await db
     .prepare("SELECT COUNT(*) AS c FROM school_applications WHERE status IN ('pending','info_requested')")
-    .get().c;
-  const totalAccounts = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
-  const activeAccounts = db.prepare("SELECT COUNT(*) AS c FROM users WHERE status = 'active'").get().c;
-  const recentActive = db.prepare('SELECT COUNT(*) AS c FROM users WHERE last_login_at >= ?').get(isoDaysAgo(7)).c;
-  const activeInvitations = db
+    .get()).c;
+  const totalAccounts = (await db.prepare('SELECT COUNT(*) AS c FROM users').get()).c;
+  const activeAccounts = (await db.prepare("SELECT COUNT(*) AS c FROM users WHERE status = 'active'").get()).c;
+  const recentActive = (await db.prepare('SELECT COUNT(*) AS c FROM users WHERE last_login_at >= ?').get(isoDaysAgo(7))).c;
+  const activeInvitations = (await db
     .prepare('SELECT COUNT(*) AS c FROM school_invitations WHERE revoked_at IS NULL AND uses < max_uses AND expires_at > ?')
-    .get(now()).c;
-  const recentSchools = db
+    .get(now())).c;
+  const recentSchools = await db
     .prepare(
       `SELECT s.id, s.name, s.type, s.district, s.status, s.created_at,
         (SELECT COUNT(*) FROM students st WHERE st.school_id = s.id AND st.status = 'active') AS students
        FROM schools s ORDER BY s.created_at DESC LIMIT 5`
     )
     .all();
-  const recentApplications = db
+  const recentApplications = await db
     .prepare('SELECT id, school_name, district, status, contact_email, created_at FROM school_applications ORDER BY created_at DESC LIMIT 5')
     .all();
   const canReadAudit = req.user.is_academy_owner || JSON.parse(req.user.permissions || '[]').includes('audit.read');
   const recentActivity = canReadAudit
-    ? db
+    ? await db
         .prepare('SELECT id, actor_email, action, entity, school_id, created_at FROM audit_logs ORDER BY created_at DESC LIMIT 8')
         .all()
     : [];
-  const incidents = db
+  const incidents = (await db
     .prepare("SELECT COUNT(*) AS c FROM platform_health_events WHERE status <> 'operational' AND created_at >= ?")
-    .get(isoDaysAgo(7)).c;
+    .get(isoDaysAgo(7))).c;
   const growthFrom = new Date();
   growthFrom.setUTCMonth(growthFrom.getUTCMonth() - (MONTHS - 1));
   growthFrom.setUTCDate(1);
-  const growthRows = db
+  const growthRows = await db
     .prepare('SELECT substr(created_at,1,7) AS month, COUNT(*) AS c FROM schools WHERE created_at >= ? GROUP BY month')
     .all(growthFrom.toISOString());
   const growthMap = Object.fromEntries(growthRows.map((r) => [r.month, r.c]));
@@ -114,19 +114,19 @@ router.get('/overview', (req, res) => {
   });
 });
 
-router.get('/analytics', requireAcademyPermission('analytics.read'), (req, res) => {
+router.get('/analytics', requireAcademyPermission('analytics.read'), async (req, res) => {
   const from = clean(req.query.from, 40) || isoDaysAgo(180);
   const to = clean(req.query.to, 40) || now();
   const range = [from, to];
-  const schoolSeries = db
+  const schoolSeries = await db
     .prepare('SELECT substr(created_at,1,7) AS month, COUNT(*) AS c FROM schools WHERE created_at BETWEEN ? AND ? GROUP BY month')
     .all(...range);
-  const approvedSeries = db
+  const approvedSeries = await db
     .prepare(
       "SELECT substr(approved_at,1,7) AS month, COUNT(*) AS c FROM schools WHERE approved_at BETWEEN ? AND ? GROUP BY month"
     )
     .all(...range);
-  const accountSeries = db
+  const accountSeries = await db
     .prepare('SELECT substr(created_at,1,7) AS month, COUNT(*) AS c FROM users WHERE created_at BETWEEN ? AND ? GROUP BY month')
     .all(...range);
   const months = monthKeys(new Date(from), new Date(to));
@@ -135,25 +135,25 @@ router.get('/analytics', requireAcademyPermission('analytics.read'), (req, res) 
   const approvedMap = map(approvedSeries);
   const accountsMap = map(accountSeries);
 
-  const applicationStatuses = db
+  const applicationStatuses = await db
     .prepare('SELECT status, COUNT(*) AS c FROM school_applications WHERE created_at BETWEEN ? AND ? GROUP BY status')
     .all(...range);
   const approvedCount = applicationStatuses.find((r) => r.status === 'approved')?.c || 0;
   const rejectedCount = applicationStatuses.find((r) => r.status === 'rejected')?.c || 0;
   const decided = approvedCount + rejectedCount;
-  const invitations = db
+  const invitations = await db
     .prepare('SELECT COUNT(*) AS total, SUM(CASE WHEN uses > 0 THEN 1 ELSE 0 END) AS used FROM school_invitations WHERE created_at BETWEEN ? AND ?')
     .get(...range);
-  const accountsByPortal = db
+  const accountsByPortal = await db
     .prepare('SELECT portal, COUNT(*) AS c FROM users WHERE created_at BETWEEN ? AND ? GROUP BY portal')
     .all(...range);
-  const attendance = db
+  const attendance = await db
     .prepare('SELECT status, COUNT(*) AS c FROM attendance WHERE date >= ? GROUP BY status')
     .all(isoDaysAgo(30).slice(0, 10));
-  const incidents = db
+  const incidents = (await db
     .prepare("SELECT COUNT(*) AS c FROM platform_health_events WHERE status <> 'operational' AND created_at BETWEEN ? AND ?")
-    .get(...range).c;
-  const emailDelivery = db
+    .get(...range)).c;
+  const emailDelivery = await db
     .prepare("SELECT delivery_status, COUNT(*) AS c FROM notifications WHERE created_at BETWEEN ? AND ? GROUP BY delivery_status")
     .all(...range);
 
@@ -165,7 +165,7 @@ router.get('/analytics', requireAcademyPermission('analytics.read'), (req, res) 
       approved: approvedMap[month] || 0,
       accounts: accountsMap[month] || 0,
     })),
-    schools_by_status: schoolCounts(),
+    schools_by_status: await schoolCounts(),
     applications: { by_status: applicationStatuses, approval_rate: decided ? Math.round((approvedCount / decided) * 100) : null },
     invitations: {
       total: invitations.total || 0,
@@ -184,7 +184,7 @@ router.get('/analytics', requireAcademyPermission('analytics.read'), (req, res) 
   });
 });
 
-router.get('/schools', (req, res) => {
+router.get('/schools', async (req, res) => {
   const { page, limit, offset } = paginate(req.query);
   const where = [];
   const params = [];
@@ -199,7 +199,7 @@ router.get('/schools', (req, res) => {
     params.push(`%${search}%`, `%${search}%`, `%${search}%`);
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT s.*, u.full_name AS owner_name, u.email AS owner_email, u.status AS owner_status,
         (SELECT COUNT(*) FROM students st WHERE st.school_id = s.id AND st.status = 'active') AS student_count,
@@ -209,35 +209,35 @@ router.get('/schools', (req, res) => {
        ${clause} ORDER BY s.created_at DESC LIMIT ? OFFSET ?`
     )
     .all(...params, limit, offset);
-  const total = db.prepare(`SELECT COUNT(*) AS c FROM schools s ${clause}`).get(...params).c;
+  const total = (await db.prepare(`SELECT COUNT(*) AS c FROM schools s ${clause}`).get(...params)).c;
   res.json({ schools: rows, total, page, limit });
 });
 
-router.get('/schools/:id', (req, res) => {
-  const school = db
+router.get('/schools/:id', async (req, res) => {
+  const school = await db
     .prepare(
       `SELECT s.*, u.full_name AS owner_name, u.email AS owner_email, u.status AS owner_status, u.last_login_at AS owner_last_login
        FROM schools s LEFT JOIN users u ON u.id = s.owner_user_id WHERE s.id = ?`
     )
     .get(req.params.id);
   if (!school) return bad(res, 404, 'School not found.');
-  const application = db
+  const application = await db
     .prepare('SELECT * FROM school_applications WHERE school_id = ? OR id = ? ORDER BY created_at DESC LIMIT 1')
     .get(school.id, school.application_id);
   const counts = {
-    students: db.prepare("SELECT COUNT(*) AS c FROM students WHERE school_id = ? AND status = 'active'").get(school.id).c,
-    staff: db
+    students: (await db.prepare("SELECT COUNT(*) AS c FROM students WHERE school_id = ? AND status = 'active'").get(school.id)).c,
+    staff: (await db
       .prepare("SELECT COUNT(*) AS c FROM users WHERE school_id = ? AND role NOT IN ('parent') AND status = 'active'")
-      .get(school.id).c,
-    parents: db.prepare("SELECT COUNT(*) AS c FROM users WHERE school_id = ? AND role = 'parent'").get(school.id).c,
-    classrooms: db.prepare('SELECT COUNT(*) AS c FROM classrooms WHERE school_id = ?').get(school.id).c,
-    departments: db.prepare('SELECT COUNT(*) AS c FROM departments WHERE school_id = ?').get(school.id).c,
+      .get(school.id)).c,
+    parents: (await db.prepare("SELECT COUNT(*) AS c FROM users WHERE school_id = ? AND role = 'parent'").get(school.id)).c,
+    classrooms: (await db.prepare('SELECT COUNT(*) AS c FROM classrooms WHERE school_id = ?').get(school.id)).c,
+    departments: (await db.prepare('SELECT COUNT(*) AS c FROM departments WHERE school_id = ?').get(school.id)).c,
   };
-  const history = listAudit({ schoolId: school.id, limit: 25 }).rows;
+  const history = (await listAudit({ schoolId: school.id, limit: 25 })).rows;
   res.json({ school, application: application || null, counts, history });
 });
 
-router.get('/applications', (req, res) => {
+router.get('/applications', async (req, res) => {
   const { page, limit, offset } = paginate(req.query);
   const where = [];
   const params = [];
@@ -252,25 +252,25 @@ router.get('/applications', (req, res) => {
     params.push(`%${search}%`, `%${search}%`, `%${search}%`);
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT a.*, i.token_hint AS invitation_hint FROM school_applications a
        LEFT JOIN school_invitations i ON i.id = a.invitation_id
        ${clause} ORDER BY a.created_at DESC LIMIT ? OFFSET ?`
     )
     .all(...params, limit, offset);
-  const total = db.prepare(`SELECT COUNT(*) AS c FROM school_applications a ${clause}`).get(...params).c;
-  const counts = db.prepare('SELECT status, COUNT(*) AS c FROM school_applications GROUP BY status').all();
+  const total = (await db.prepare(`SELECT COUNT(*) AS c FROM school_applications a ${clause}`).get(...params)).c;
+  const counts = await db.prepare('SELECT status, COUNT(*) AS c FROM school_applications GROUP BY status').all();
   res.json({ applications: rows, total, page, limit, counts });
 });
 
 router.post('/applications/:id/approve', requireAcademyOwner, ah(async (req, res) => {
-  const application = db.prepare('SELECT * FROM school_applications WHERE id = ?').get(req.params.id);
+  const application = await db.prepare('SELECT * FROM school_applications WHERE id = ?').get(req.params.id);
   if (!application) return bad(res, 404, 'Application not found.');
   if (!['pending', 'info_requested'].includes(application.status)) {
     return bad(res, 409, 'This application has already been decided.');
   }
-  const existingUser = db.prepare('SELECT id FROM users WHERE lower(email) = lower(?)').get(application.contact_email);
+  const existingUser = await db.prepare('SELECT id FROM users WHERE lower(email) = lower(?)').get(application.contact_email);
   if (existingUser) {
     return bad(res, 409, 'An account already exists with this contact email. Resolve the account conflict before approving.');
   }
@@ -279,8 +279,8 @@ router.post('/applications/:id/approve', requireAcademyOwner, ah(async (req, res
   const ownerId = newId();
   const timestamp = now();
 
-  const run = db.transaction(() => {
-    db.prepare(
+  await db.transaction(async (tx) => {
+    await tx.prepare(
       `INSERT INTO schools (id, name, type, district, sector, address, email, phone, status, owner_user_id, application_id, approved_at, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?)`
     ).run(
@@ -298,19 +298,18 @@ router.post('/applications/:id/approve', requireAcademyOwner, ah(async (req, res
       timestamp,
       timestamp
     );
-    db.prepare(
+    await tx.prepare(
       `INSERT INTO users (id, email, full_name, phone, portal, role, school_id, status, created_at, updated_at)
        VALUES (?, ?, ?, ?, 'school', 'school_owner', ?, 'invited', ?, ?)`
     ).run(ownerId, application.contact_email.toLowerCase(), application.contact_name, application.contact_phone, schoolId, timestamp, timestamp);
-    db.prepare(
+    await tx.prepare(
       `INSERT INTO account_tokens (id, user_id, token_hash, purpose, expires_at, created_at)
        VALUES (?, ?, ?, 'activation', ?, ?)`
     ).run(newId(), ownerId, sha256(token), new Date(Date.now() + 7 * 86400000).toISOString(), timestamp);
-    db.prepare(
+    await tx.prepare(
       "UPDATE school_applications SET status = 'approved', decided_by = ?, decided_at = ?, school_id = ?, updated_at = ? WHERE id = ?"
     ).run(req.user.id, timestamp, schoolId, timestamp, application.id);
   });
-  run();
 
   const link = `${appUrl(req)}/activate?token=${token}`;
   const mail = await sendMail({
@@ -319,7 +318,7 @@ router.post('/applications/:id/approve', requireAcademyOwner, ah(async (req, res
     text: `Your school application for ${application.school_name} has been approved. Activate the school owner account within 7 days: ${link}`,
     html: `<p>Your school application for <strong>${application.school_name}</strong> has been approved.</p><p><a href="${link}">Activate the school owner account</a> — this link is valid for 7 days.</p>`,
   });
-  audit(req, {
+  await audit(req, {
     action: 'school.application.approved',
     entity: 'school_application',
     entityId: application.id,
@@ -346,12 +345,12 @@ router.post('/applications/:id/approve', requireAcademyOwner, ah(async (req, res
 router.post('/applications/:id/reject', requireAcademyOwner, ah(async (req, res) => {
   const reason = clean(req.body.reason, 1000);
   if (!reason) return bad(res, 400, 'A rejection reason is required.');
-  const application = db.prepare('SELECT * FROM school_applications WHERE id = ?').get(req.params.id);
+  const application = await db.prepare('SELECT * FROM school_applications WHERE id = ?').get(req.params.id);
   if (!application) return bad(res, 404, 'Application not found.');
   if (!['pending', 'info_requested'].includes(application.status)) {
     return bad(res, 409, 'This application has already been decided.');
   }
-  db.prepare(
+  await db.prepare(
     "UPDATE school_applications SET status = 'rejected', decision_reason = ?, decided_by = ?, decided_at = ?, updated_at = ? WHERE id = ?"
   ).run(reason, req.user.id, now(), now(), application.id);
   const mail = await sendMail({
@@ -359,7 +358,7 @@ router.post('/applications/:id/reject', requireAcademyOwner, ah(async (req, res)
     subject: 'CIRCA school application decision',
     text: `Your school application for ${application.school_name} was not approved.\n\nReason: ${reason}`,
   });
-  audit(req, {
+  await audit(req, {
     action: 'school.application.rejected',
     entity: 'school_application',
     entityId: application.id,
@@ -371,12 +370,12 @@ router.post('/applications/:id/reject', requireAcademyOwner, ah(async (req, res)
 router.post('/applications/:id/request-info', requireAcademyOwner, ah(async (req, res) => {
   const reason = clean(req.body.reason, 1000);
   if (!reason) return bad(res, 400, 'Describe the information you need.');
-  const application = db.prepare('SELECT * FROM school_applications WHERE id = ?').get(req.params.id);
+  const application = await db.prepare('SELECT * FROM school_applications WHERE id = ?').get(req.params.id);
   if (!application) return bad(res, 404, 'Application not found.');
   if (!['pending', 'info_requested'].includes(application.status)) {
     return bad(res, 409, 'This application has already been decided.');
   }
-  db.prepare(
+  await db.prepare(
     "UPDATE school_applications SET status = 'info_requested', decision_reason = ?, decided_by = ?, decided_at = ?, updated_at = ? WHERE id = ?"
   ).run(reason, req.user.id, now(), now(), application.id);
   const mail = await sendMail({
@@ -384,7 +383,7 @@ router.post('/applications/:id/request-info', requireAcademyOwner, ah(async (req
     subject: 'Additional information needed for your CIRCA application',
     text: `CIRCA Academy needs more information about the application for ${application.school_name}.\n\n${reason}`,
   });
-  audit(req, {
+  await audit(req, {
     action: 'school.application.info_requested',
     entity: 'school_application',
     entityId: application.id,
@@ -393,8 +392,8 @@ router.post('/applications/:id/request-info', requireAcademyOwner, ah(async (req
   res.json({ ok: true, email_delivery: mail.status });
 }));
 
-function transitionSchool(req, res, { from, to, action, reasonField }) {
-  const school = db.prepare('SELECT * FROM schools WHERE id = ?').get(req.params.id);
+async function transitionSchool(req, res, { from, to, action, reasonField }) {
+  const school = await db.prepare('SELECT * FROM schools WHERE id = ?').get(req.params.id);
   if (!school) return bad(res, 404, 'School not found.');
   if (!from.includes(school.status)) return bad(res, 409, `This school cannot be updated from its current status (${school.status}).`);
   const reason = reasonField ? clean(req.body.reason, 1000) : '';
@@ -406,14 +405,14 @@ function transitionSchool(req, res, { from, to, action, reasonField }) {
   if (to === 'archived') fields.push('archived_at = ?'), params.push(timestamp);
   if (to === 'active') fields.push('suspended_at = NULL');
   params.push(school.id);
-  db.prepare(`UPDATE schools SET ${fields.join(', ')} WHERE id = ?`).run(...params);
-  if (to !== 'active') revokeSchoolSessions(school.id);
-  audit(req, { action, entity: 'school', entityId: school.id, schoolId: school.id, metadata: { reason, from: school.status, to } });
+  await db.prepare(`UPDATE schools SET ${fields.join(', ')} WHERE id = ?`).run(...params);
+  if (to !== 'active') await revokeSchoolSessions(school.id);
+  await audit(req, { action, entity: 'school', entityId: school.id, schoolId: school.id, metadata: { reason, from: school.status, to } });
   return { school, reason };
 }
 
 router.post('/schools/:id/suspend', requireAcademyOwner, ah(async (req, res) => {
-  const result = transitionSchool(req, res, { from: ['active', 'approved'], to: 'suspended', action: 'school.suspended', reasonField: true });
+  const result = await transitionSchool(req, res, { from: ['active', 'approved'], to: 'suspended', action: 'school.suspended', reasonField: true });
   if (!result.school) return;
   await sendMail({
     to: result.school.email,
@@ -424,7 +423,7 @@ router.post('/schools/:id/suspend', requireAcademyOwner, ah(async (req, res) => 
 }));
 
 router.post('/schools/:id/restore', requireAcademyOwner, ah(async (req, res) => {
-  const result = transitionSchool(req, res, { from: ['suspended'], to: 'active', action: 'school.restored', reasonField: false });
+  const result = await transitionSchool(req, res, { from: ['suspended'], to: 'active', action: 'school.restored', reasonField: false });
   if (!result.school) return;
   await sendMail({
     to: result.school.email,
@@ -434,8 +433,8 @@ router.post('/schools/:id/restore', requireAcademyOwner, ah(async (req, res) => 
   res.json({ ok: true });
 }));
 
-router.post('/schools/:id/archive', requireAcademyOwner, (req, res) => {
-  const result = transitionSchool(req, res, {
+router.post('/schools/:id/archive', requireAcademyOwner, async (req, res) => {
+  const result = await transitionSchool(req, res, {
     from: ['active', 'approved', 'suspended', 'pending'],
     to: 'archived',
     action: 'school.archived',
@@ -445,8 +444,8 @@ router.post('/schools/:id/archive', requireAcademyOwner, (req, res) => {
   res.json({ ok: true });
 });
 
-router.get('/invitations', (req, res) => {
-  const rows = db
+router.get('/invitations', async (req, res) => {
+  const rows = await db
     .prepare(
       `SELECT i.*,
         (SELECT a.id FROM school_applications a WHERE a.invitation_id = i.id ORDER BY a.created_at DESC LIMIT 1) AS application_id,
@@ -470,40 +469,43 @@ router.get('/invitations', (req, res) => {
   res.json({ invitations });
 });
 
-router.post('/invitations', requireAcademyPermission('invitations.manage'), (req, res) => {
-  const days = Math.max(1, Math.min(90, Number(req.body.expires_in_days) || Number(getSetting('invitation_expiry_days') || 14)));
+router.post('/invitations', requireAcademyPermission('invitations.manage'), async (req, res) => {
+  const days = Math.max(
+    1,
+    Math.min(90, Number(req.body.expires_in_days) || Number((await getSetting('invitation_expiry_days')) || 14))
+  );
   const maxUses = Math.max(1, Math.min(50, Number(req.body.max_uses) || 1));
   const note = clean(req.body.note, 300);
   const token = randomToken(24);
   const id = newId();
   const expires = new Date(Date.now() + days * 86400000).toISOString();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO school_invitations (id, token_hash, token_hint, created_by, note, max_uses, uses, expires_at, created_at)
      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`
   ).run(id, sha256(token), token.slice(0, 6), req.user.id, note || null, maxUses, expires, now());
-  audit(req, { action: 'invitation.created', entity: 'school_invitation', entityId: id, metadata: { days, maxUses, note } });
+  await audit(req, { action: 'invitation.created', entity: 'school_invitation', entityId: id, metadata: { days, maxUses, note } });
   res.status(201).json({
     invitation: { id, expires_at: expires, max_uses: maxUses, note, token_hint: token.slice(0, 6) },
     link: `${appUrl(req)}/register?invite=${token}`,
   });
 });
 
-router.post('/invitations/:id/revoke', requireAcademyPermission('invitations.manage'), (req, res) => {
-  const invitation = db.prepare('SELECT * FROM school_invitations WHERE id = ?').get(req.params.id);
+router.post('/invitations/:id/revoke', requireAcademyPermission('invitations.manage'), async (req, res) => {
+  const invitation = await db.prepare('SELECT * FROM school_invitations WHERE id = ?').get(req.params.id);
   if (!invitation) return bad(res, 404, 'Invitation not found.');
   if (invitation.revoked_at) return bad(res, 409, 'This invitation is already revoked.');
-  db.prepare('UPDATE school_invitations SET revoked_at = ? WHERE id = ?').run(now(), invitation.id);
-  audit(req, { action: 'invitation.revoked', entity: 'school_invitation', entityId: invitation.id });
+  await db.prepare('UPDATE school_invitations SET revoked_at = ? WHERE id = ?').run(now(), invitation.id);
+  await audit(req, { action: 'invitation.revoked', entity: 'school_invitation', entityId: invitation.id });
   res.json({ ok: true });
 });
 
-router.get('/staff', requireAcademyPermission('staff.manage'), (req, res) => {
-  const staff = db
+router.get('/staff', requireAcademyPermission('staff.manage'), async (req, res) => {
+  const staff = (await db
     .prepare(
       `SELECT id, email, full_name, role, status, permissions, last_login_at, created_at
        FROM users WHERE portal = 'academy' AND is_academy_owner = 0 ORDER BY created_at DESC`
     )
-    .all()
+    .all())
     .map((row) => {
       let permissions = [];
       try {
@@ -513,7 +515,7 @@ router.get('/staff', requireAcademyPermission('staff.manage'), (req, res) => {
       }
       return { ...row, permissions };
     });
-  const owner = db.prepare('SELECT id, email, full_name, last_login_at FROM users WHERE is_academy_owner = 1').get();
+  const owner = await db.prepare('SELECT id, email, full_name, last_login_at FROM users WHERE is_academy_owner = 1').get();
   res.json({
     staff,
     owner: owner ? { ...owner, email: maskEmail(owner.email) } : null,
@@ -529,15 +531,15 @@ router.post('/staff', requireAcademyOwner, ah(async (req, res) => {
   const requested = Array.isArray(req.body.permissions) ? req.body.permissions : [];
   const permissions = requested.filter((p) => Object.prototype.hasOwnProperty.call(ACADEMY_PERMISSION_LABELS, p));
   if (!permissions.length) return bad(res, 400, 'Assign at least one permission to platform staff.');
-  const existing = db.prepare('SELECT id FROM users WHERE lower(email) = ?').get(email);
+  const existing = await db.prepare('SELECT id FROM users WHERE lower(email) = ?').get(email);
   if (existing) return bad(res, 409, 'An account already exists with this email address.');
   const id = newId();
   const token = randomToken(32);
-  db.prepare(
+  await db.prepare(
     `INSERT INTO users (id, email, full_name, portal, role, status, permissions, created_at, updated_at)
      VALUES (?, ?, ?, 'academy', 'academy_staff', 'invited', ?, ?, ?)`
   ).run(id, email, clean(req.body.full_name, 120), JSON.stringify(permissions), now(), now());
-  db.prepare(
+  await db.prepare(
     `INSERT INTO account_tokens (id, user_id, token_hash, purpose, expires_at, created_at)
      VALUES (?, ?, ?, 'activation', ?, ?)`
   ).run(newId(), id, sha256(token), new Date(Date.now() + 7 * 86400000).toISOString(), now());
@@ -547,12 +549,12 @@ router.post('/staff', requireAcademyOwner, ah(async (req, res) => {
     subject: 'You have been invited to CIRCA Academy',
     text: `You have been invited to CIRCA Academy platform staff. Activate your account within 7 days: ${link}`,
   });
-  audit(req, { action: 'academy_staff.created', entity: 'user', entityId: id, metadata: { email, permissions } });
+  await audit(req, { action: 'academy_staff.created', entity: 'user', entityId: id, metadata: { email, permissions } });
   res.status(201).json({ id, activation_link: link, email_delivery: mail.status });
 }));
 
-router.patch('/staff/:id', requireAcademyOwner, (req, res) => {
-  const staff = db.prepare("SELECT * FROM users WHERE id = ? AND portal = 'academy' AND is_academy_owner = 0").get(req.params.id);
+router.patch('/staff/:id', requireAcademyOwner, async (req, res) => {
+  const staff = await db.prepare("SELECT * FROM users WHERE id = ? AND portal = 'academy' AND is_academy_owner = 0").get(req.params.id);
   if (!staff) return bad(res, 404, 'Platform staff member not found.');
   const updates = [];
   const params = [];
@@ -567,18 +569,18 @@ router.patch('/staff/:id', requireAcademyOwner, (req, res) => {
     if (!['active', 'deactivated', 'suspended'].includes(status)) return bad(res, 400, 'Invalid status.');
     updates.push('status = ?');
     params.push(status);
-    if (status !== 'active') revokeUserSessions(staff.id);
+    if (status !== 'active') await revokeUserSessions(staff.id);
   }
   if (!updates.length) return bad(res, 400, 'No changes supplied.');
   updates.push('updated_at = ?');
   params.push(now(), staff.id);
-  db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...params);
-  audit(req, { action: 'academy_staff.updated', entity: 'user', entityId: staff.id, metadata: { changes: Object.keys(req.body) } });
+  await db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+  await audit(req, { action: 'academy_staff.updated', entity: 'user', entityId: staff.id, metadata: { changes: Object.keys(req.body) } });
   res.json({ ok: true });
 });
 
-router.get('/audit', requireAcademyPermission('audit.read'), (req, res) => {
-  const result = listAudit({
+router.get('/audit', requireAcademyPermission('audit.read'), async (req, res) => {
+  const result = await listAudit({
     schoolId: clean(req.query.school_id, 60) || undefined,
     actorId: clean(req.query.actor_id, 60) || undefined,
     action: clean(req.query.action, 80) || undefined,
@@ -592,22 +594,22 @@ router.get('/audit', requireAcademyPermission('audit.read'), (req, res) => {
 
 // SMTP settings live in their own endpoint and are never part of the general
 // settings payload, so stored credentials cannot leak through it.
-function publicSettings() {
-  const settings = allSettings();
+async function publicSettings() {
+  const settings = await allSettings();
   for (const key of Object.keys(settings)) if (key.startsWith('mail_')) delete settings[key];
   return settings;
 }
 
-router.get('/settings', requireAcademyPermission('settings.manage'), (req, res) => {
-  const owner = db.prepare('SELECT email FROM users WHERE is_academy_owner = 1').get();
+router.get('/settings', requireAcademyPermission('settings.manage'), async (req, res) => {
+  const owner = await db.prepare('SELECT email FROM users WHERE is_academy_owner = 1').get();
   res.json({
-    settings: publicSettings(),
+    settings: await publicSettings(),
     academy_owner_email: owner ? maskEmail(owner.email) : null,
     email_service_configured: isConfigured(),
   });
 });
 
-router.put('/settings', requireAcademyPermission('settings.manage'), (req, res) => {
+router.put('/settings', requireAcademyPermission('settings.manage'), async (req, res) => {
   const allowed = {
     platform_name: (v) => clean(v, 80),
     platform_tagline: (v) => clean(v, 200),
@@ -637,35 +639,35 @@ router.put('/settings', requireAcademyPermission('settings.manage'), (req, res) 
     if (req.body[key] === undefined) continue;
     const value = normalise(req.body[key]);
     if (value === null) return bad(res, 400, `Invalid value for ${key.replace(/_/g, ' ')}.`);
-    setSetting(key, value);
+    await setSetting(key, value);
     changes[key] = value;
   }
   if (!Object.keys(changes).length) return bad(res, 400, 'No settings supplied.');
-  audit(req, { action: 'platform.settings.updated', entity: 'platform_settings', metadata: { changes } });
-  res.json({ settings: publicSettings() });
+  await audit(req, { action: 'platform.settings.updated', entity: 'platform_settings', metadata: { changes } });
+  res.json({ settings: await publicSettings() });
 });
 
-router.get('/email-settings', requireAcademyPermission('settings.manage'), (req, res) => {
+router.get('/email-settings', requireAcademyPermission('settings.manage'), async (req, res) => {
   res.json({
     config: publicMailConfig(),
-    deliveries: listDeliveries(20),
-    summary: deliverySummary(),
+    deliveries: await listDeliveries(20),
+    summary: await deliverySummary(),
   });
 });
 
-router.put('/email-settings', requireAcademyPermission('settings.manage'), (req, res) => {
+router.put('/email-settings', requireAcademyPermission('settings.manage'), async (req, res) => {
   if (req.body.reset === true) {
-    const config = resetMailConfig();
-    audit(req, { action: 'platform.email_settings.reset', entity: 'platform_settings' });
+    const config = await resetMailConfig();
+    await audit(req, { action: 'platform.email_settings.reset', entity: 'platform_settings' });
     return res.json({ config });
   }
   let config;
   try {
-    config = saveMailConfig(req.body);
+    config = await saveMailConfig(req.body);
   } catch (err) {
     return bad(res, 400, err.message);
   }
-  audit(req, {
+  await audit(req, {
     action: 'platform.email_settings.updated',
     entity: 'platform_settings',
     metadata: { host: config.host, port: config.port, secure: config.secure, user: config.user, from: config.from },
@@ -677,11 +679,11 @@ router.post(
   '/email-settings/test',
   requireAcademyPermission('settings.manage'),
   ah(async (req, res) => {
-    const owner = db.prepare('SELECT email FROM users WHERE is_academy_owner = 1').get();
+    const owner = await db.prepare('SELECT email FROM users WHERE is_academy_owner = 1').get();
     const to = clean(req.body.to, 200).toLowerCase() || (owner ? String(owner.email).toLowerCase() : '');
     if (!isEmail(to)) return bad(res, 400, 'Enter a valid email address to send the test to.');
     const result = await sendTestEmail(to);
-    audit(req, { action: 'platform.email_settings.tested', entity: 'platform_settings', metadata: { to: maskEmail(to), status: result.status } });
+    await audit(req, { action: 'platform.email_settings.tested', entity: 'platform_settings', metadata: { to: maskEmail(to), status: result.status } });
     if (!result.delivered) {
       return res.status(502).json({
         error:
@@ -699,18 +701,18 @@ router.post(
   })
 );
 
-router.get('/health', requireAcademyPermission('platform.health'), (req, res) => {
+router.get('/health', requireAcademyPermission('platform.health'), async (req, res) => {
   let database = 'operational';
   try {
-    db.prepare('SELECT 1').get();
+    await db.prepare('SELECT 1').get();
   } catch {
     database = 'degraded';
-    addHealthEvent('database', 'degraded', 'Database health check failed');
+    await addHealthEvent('database', 'degraded', 'Database health check failed');
   }
-  const events = db
+  const events = await db
     .prepare('SELECT * FROM platform_health_events ORDER BY created_at DESC LIMIT 20')
     .all();
-  const notifications = db
+  const notifications = await db
     .prepare('SELECT delivery_status, COUNT(*) AS c FROM notifications GROUP BY delivery_status')
     .all();
   res.json({

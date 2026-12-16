@@ -29,8 +29,8 @@ const OPTIONAL_HEADERS = {
 };
 const STUDENT_STATUSES = ['active', 'inactive', 'graduated', 'transferred'];
 
-function activeSchool(req, res, next) {
-  const school = db.prepare('SELECT * FROM schools WHERE id = ?').get(sid(req));
+async function activeSchool(req, res, next) {
+  const school = await db.prepare('SELECT * FROM schools WHERE id = ?').get(sid(req));
   if (!school) return bad(res, 404, 'School not found.');
   if (school.status !== 'active') {
     return res.status(403).json({ code: 'SCHOOL_INACTIVE', error: 'This school is not active on CIRCA.' });
@@ -65,7 +65,7 @@ function studentBasic(row) {
   };
 }
 
-router.get('/', requirePermission('students.read.basic'), (req, res) => {
+router.get('/', requirePermission('students.read.basic'), async (req, res) => {
   const { page, limit, offset } = paginate(req.query);
   const where = ['s.school_id = ?'];
   const params = [sid(req)];
@@ -85,39 +85,39 @@ router.get('/', requirePermission('students.read.basic'), (req, res) => {
     params.push(status);
   }
   const clause = `WHERE ${where.join(' AND ')}`;
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT s.*, c.name AS classroom_name FROM students s LEFT JOIN classrooms c ON c.id = s.classroom_id
        ${clause} ORDER BY s.last_name, s.first_name LIMIT ? OFFSET ?`
     )
     .all(...params, limit, offset);
-  const total = db.prepare(`SELECT COUNT(*) AS c FROM students s ${clause}`).get(...params).c;
+  const total = (await db.prepare(`SELECT COUNT(*) AS c FROM students s ${clause}`).get(...params)).c;
   res.json({
     students: rows.map(studentBasic),
     total,
     page,
     limit,
-    classrooms: classrooms(req),
+    classrooms: await classrooms(req),
     can_manage: hasPermission(req.user, 'students.write'),
   });
 });
 
-router.get('/lookup', requirePermission('students.read.basic'), (req, res) => {
+router.get('/lookup', requirePermission('students.read.basic'), async (req, res) => {
   const q = clean(req.query.q, 60);
   if (q.length < 4) return bad(res, 400, 'Enter at least 4 characters of the student ID, SDMS number or name.');
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT s.*, c.name AS classroom_name FROM students s LEFT JOIN classrooms c ON c.id = s.classroom_id
        WHERE s.school_id = ? AND (s.student_code = ? OR s.sdms_id = ? OR lower(s.first_name || ' ' || s.last_name) LIKE lower(?))
        ORDER BY s.last_name LIMIT 10`
     )
     .all(sid(req), q, q, `%${q}%`);
-  audit(req, { action: 'student.lookup', entity: 'student', metadata: { query: q, matches: rows.length } });
+  await audit(req, { action: 'student.lookup', entity: 'student', metadata: { query: q, matches: rows.length } });
   res.json({ students: rows.map(studentBasic) });
 });
 
-router.get('/:id', requirePermission('students.read.basic'), (req, res) => {
-  const row = db
+router.get('/:id', requirePermission('students.read.basic'), async (req, res) => {
+  const row = await db
     .prepare(
       `SELECT s.*, c.name AS classroom_name FROM students s LEFT JOIN classrooms c ON c.id = s.classroom_id
        WHERE s.id = ? AND s.school_id = ?`
@@ -126,38 +126,38 @@ router.get('/:id', requirePermission('students.read.basic'), (req, res) => {
   if (!row) return bad(res, 404, 'Student not found in this school.');
   const view = { student: studentBasic(row) };
   if (hasPermission(req.user, 'attendance.read')) {
-    view.attendance = db
+    view.attendance = await db
       .prepare(
         `SELECT status, COUNT(*) AS c FROM attendance WHERE student_id = ? AND date >= ? GROUP BY status`
       )
       .all(row.id, new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10));
-    view.recent_attendance = db
+    view.recent_attendance = await db
       .prepare('SELECT date, status, note FROM attendance WHERE student_id = ? ORDER BY date DESC LIMIT 10')
       .all(row.id);
   }
   if (hasPermission(req.user, 'academics.read')) {
-    view.academics = db
+    view.academics = await db
       .prepare('SELECT * FROM academic_records WHERE student_id = ? ORDER BY created_at DESC LIMIT 20')
       .all(row.id);
   }
   if (hasPermission(req.user, 'permissions.read')) {
-    view.permissions = db
+    view.permissions = await db
       .prepare('SELECT * FROM permission_requests WHERE student_id = ? ORDER BY created_at DESC LIMIT 10')
       .all(row.id);
   }
   if (hasPermission(req.user, 'health.read')) {
-    view.health_record = db.prepare('SELECT * FROM health_records WHERE student_id = ?').get(row.id) || null;
-    view.health_visits = db
+    view.health_record = (await db.prepare('SELECT * FROM health_records WHERE student_id = ?').get(row.id)) || null;
+    view.health_visits = await db
       .prepare('SELECT * FROM health_visits WHERE student_id = ? ORDER BY visited_at DESC LIMIT 10')
       .all(row.id);
   }
   if (hasPermission(req.user, 'discipline.read')) {
-    view.discipline = db
+    view.discipline = await db
       .prepare('SELECT * FROM discipline_records WHERE student_id = ? ORDER BY occurred_at DESC LIMIT 10')
       .all(row.id);
   }
   if (hasPermission(req.user, 'staff.manage')) {
-    view.guardians = db
+    view.guardians = await db
       .prepare(
         `SELECT ps.id, ps.relationship, ps.verified, u.id AS user_id, u.full_name, u.email, u.status, u.phone
          FROM parent_student ps JOIN users u ON u.id = ps.parent_user_id WHERE ps.student_id = ?`
@@ -167,21 +167,21 @@ router.get('/:id', requirePermission('students.read.basic'), (req, res) => {
   res.json(view);
 });
 
-router.post('/', requirePermission('students.write'), (req, res) => {
+router.post('/', requirePermission('students.write'), async (req, res) => {
   const missing = missingFields(req.body, ['student_code', 'first_name', 'last_name']);
   if (missing.length) return bad(res, 400, 'Student ID, first name and last name are required.');
   const studentCode = clean(req.body.student_code, 60);
-  if (db.prepare('SELECT id FROM students WHERE school_id = ? AND lower(student_code) = lower(?)').get(sid(req), studentCode)) {
+  if (await db.prepare('SELECT id FROM students WHERE school_id = ? AND lower(student_code) = lower(?)').get(sid(req), studentCode)) {
     return bad(res, 409, 'A student with this Student ID already exists in your school.');
   }
   const classroomId = clean(req.body.classroom_id, 60) || null;
-  if (classroomId && !db.prepare('SELECT id FROM classrooms WHERE id = ? AND school_id = ?').get(classroomId, sid(req))) {
+  if (classroomId && !(await db.prepare('SELECT id FROM classrooms WHERE id = ? AND school_id = ?').get(classroomId, sid(req)))) {
     return bad(res, 400, 'Select a valid classroom.');
   }
   const gender = clean(req.body.gender, 10) || null;
   if (gender && !['male', 'female', 'other'].includes(gender)) return bad(res, 400, 'Select a valid gender.');
   const id = newId();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO students (id, school_id, student_code, sdms_id, first_name, last_name, gender, date_of_birth,
       classroom_id, guardian_name, guardian_phone, address, created_by, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -202,12 +202,12 @@ router.post('/', requirePermission('students.write'), (req, res) => {
     now(),
     now()
   );
-  audit(req, { action: 'student.created', entity: 'student', entityId: id, metadata: { student_code: studentCode } });
+  await audit(req, { action: 'student.created', entity: 'student', entityId: id, metadata: { student_code: studentCode } });
   res.status(201).json({ id });
 });
 
-router.patch('/:id', requirePermission('students.write'), (req, res) => {
-  const student = db.prepare('SELECT * FROM students WHERE id = ? AND school_id = ?').get(req.params.id, sid(req));
+router.patch('/:id', requirePermission('students.write'), async (req, res) => {
+  const student = await db.prepare('SELECT * FROM students WHERE id = ? AND school_id = ?').get(req.params.id, sid(req));
   if (!student) return bad(res, 404, 'Student not found in this school.');
   const updates = [];
   const params = [];
@@ -219,7 +219,7 @@ router.patch('/:id', requirePermission('students.write'), (req, res) => {
       return bad(res, 400, `${field.replace(/_/g, ' ')} cannot be empty.`);
     }
     if (field === 'student_code') {
-      const duplicate = db
+      const duplicate = await db
         .prepare('SELECT id FROM students WHERE school_id = ? AND lower(student_code) = lower(?) AND id <> ?')
         .get(sid(req), value, student.id);
       if (duplicate) return bad(res, 409, 'Another student already uses this Student ID.');
@@ -237,7 +237,7 @@ router.patch('/:id', requirePermission('students.write'), (req, res) => {
   }
   if (req.body.classroom_id !== undefined) {
     const classroomId = clean(req.body.classroom_id, 60) || null;
-    if (classroomId && !db.prepare('SELECT id FROM classrooms WHERE id = ? AND school_id = ?').get(classroomId, sid(req))) {
+    if (classroomId && !(await db.prepare('SELECT id FROM classrooms WHERE id = ? AND school_id = ?').get(classroomId, sid(req)))) {
       return bad(res, 400, 'Select a valid classroom.');
     }
     updates.push('classroom_id = ?');
@@ -247,30 +247,30 @@ router.patch('/:id', requirePermission('students.write'), (req, res) => {
   if (!updates.length) return bad(res, 400, 'No changes supplied.');
   updates.push('updated_at = ?');
   params.push(now(), student.id);
-  db.prepare(`UPDATE students SET ${updates.join(', ')} WHERE id = ?`).run(...params);
-  audit(req, { action: 'student.updated', entity: 'student', entityId: student.id, metadata: { changes: Object.keys(changes) } });
+  await db.prepare(`UPDATE students SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+  await audit(req, { action: 'student.updated', entity: 'student', entityId: student.id, metadata: { changes: Object.keys(changes) } });
   res.json({ ok: true });
 });
 
-router.post('/:id/status', requirePermission('students.write'), (req, res) => {
-  const student = db.prepare('SELECT * FROM students WHERE id = ? AND school_id = ?').get(req.params.id, sid(req));
+router.post('/:id/status', requirePermission('students.write'), async (req, res) => {
+  const student = await db.prepare('SELECT * FROM students WHERE id = ? AND school_id = ?').get(req.params.id, sid(req));
   if (!student) return bad(res, 404, 'Student not found in this school.');
   const status = clean(req.body.status, 20);
   if (!STUDENT_STATUSES.includes(status)) return bad(res, 400, 'Select a valid student status.');
-  db.prepare('UPDATE students SET status = ?, updated_at = ? WHERE id = ?').run(status, now(), student.id);
-  audit(req, { action: 'student.status_changed', entity: 'student', entityId: student.id, metadata: { from: student.status, to: status } });
+  await db.prepare('UPDATE students SET status = ?, updated_at = ? WHERE id = ?').run(status, now(), student.id);
+  await audit(req, { action: 'student.status_changed', entity: 'student', entityId: student.id, metadata: { from: student.status, to: status } });
   res.json({ ok: true });
 });
 
 router.post('/:id/guardians', requirePermission('staff.manage'), ah(async (req, res) => {
-  const student = db.prepare('SELECT * FROM students WHERE id = ? AND school_id = ?').get(req.params.id, sid(req));
+  const student = await db.prepare('SELECT * FROM students WHERE id = ? AND school_id = ?').get(req.params.id, sid(req));
   if (!student) return bad(res, 404, 'Student not found in this school.');
   const missing = missingFields(req.body, ['email', 'full_name']);
   if (missing.length) return bad(res, 400, 'Enter the guardian’s name and email address.');
   const email = clean(req.body.email, 200).toLowerCase();
   if (!isEmail(email)) return bad(res, 400, 'Enter a valid email address.');
   const relationship = clean(req.body.relationship, 40) || 'guardian';
-  let parent = db.prepare('SELECT * FROM users WHERE lower(email) = ?').get(email);
+  let parent = await db.prepare('SELECT * FROM users WHERE lower(email) = ?').get(email);
   let activationLink = null;
   let delivery = 'existing_account';
   if (parent) {
@@ -280,15 +280,15 @@ router.post('/:id/guardians', requirePermission('staff.manage'), ah(async (req, 
   } else {
     const id = newId();
     const token = randomToken(32);
-    db.prepare(
+    await db.prepare(
       `INSERT INTO users (id, email, full_name, phone, portal, role, school_id, status, created_at, updated_at)
        VALUES (?, ?, ?, ?, 'parent', 'parent', ?, 'invited', ?, ?)`
     ).run(id, email, clean(req.body.full_name, 120), clean(req.body.phone, 40) || null, sid(req), now(), now());
-    db.prepare(
+    await db.prepare(
       `INSERT INTO account_tokens (id, user_id, token_hash, purpose, expires_at, created_at)
        VALUES (?, ?, ?, 'activation', ?, ?)`
     ).run(newId(), id, sha256(token), new Date(Date.now() + 7 * 86400000).toISOString(), now());
-    parent = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    parent = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
     activationLink = `${appUrl(req)}/activate?token=${token}`;
     const mail = await sendMail({
       to: email,
@@ -297,9 +297,9 @@ router.post('/:id/guardians', requirePermission('staff.manage'), ah(async (req, 
     });
     delivery = mail.status;
   }
-  const existingLink = db.prepare('SELECT id FROM parent_student WHERE parent_user_id = ? AND student_id = ?').get(parent.id, student.id);
+  const existingLink = await db.prepare('SELECT id FROM parent_student WHERE parent_user_id = ? AND student_id = ?').get(parent.id, student.id);
   if (!existingLink) {
-    db.prepare('INSERT INTO parent_student (id, school_id, parent_user_id, student_id, relationship, verified, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)').run(
+    await db.prepare('INSERT INTO parent_student (id, school_id, parent_user_id, student_id, relationship, verified, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)').run(
       newId(),
       sid(req),
       parent.id,
@@ -308,7 +308,7 @@ router.post('/:id/guardians', requirePermission('staff.manage'), ah(async (req, 
       now()
     );
   }
-  audit(req, { action: 'student.guardian_linked', entity: 'student', entityId: student.id, metadata: { parent_user_id: parent.id, relationship } });
+  await audit(req, { action: 'student.guardian_linked', entity: 'student', entityId: student.id, metadata: { parent_user_id: parent.id, relationship } });
   res.status(201).json({ ok: true, activation_link: activationLink, email_delivery: delivery });
 }));
 
@@ -338,19 +338,20 @@ router.get('/import/template', requirePermission('imports.run'), (req, res) => {
   res.send(buffer);
 });
 
-function classroomLookup(req) {
-  const rows = db.prepare('SELECT id, name FROM classrooms WHERE school_id = ?').all(sid(req));
+async function classroomLookup(req) {
+  const rows = await db.prepare('SELECT id, name FROM classrooms WHERE school_id = ?').all(sid(req));
   return new Map(rows.map((r) => [r.name.trim().toLowerCase(), r]));
 }
 
-function validateRows(req, rawRows, fields) {
-  const classes = classroomLookup(req);
+async function validateRows(req, rawRows, fields) {
+  const classes = await classroomLookup(req);
   const seen = new Map();
   const existing = new Set(
-    db
-      .prepare('SELECT lower(student_code) AS code FROM students WHERE school_id = ?')
-      .all(sid(req))
-      .map((r) => r.code)
+    (
+      await db
+        .prepare('SELECT lower(student_code) AS code FROM students WHERE school_id = ?')
+        .all(sid(req))
+    ).map((r) => r.code)
   );
   const rows = [];
   for (let i = 0; i < rawRows.length; i += 1) {
@@ -388,7 +389,7 @@ function validateRows(req, rawRows, fields) {
   return rows;
 }
 
-router.post('/import/preview', requirePermission('imports.run'), (req, res) => {
+router.post('/import/preview', requirePermission('imports.run'), async (req, res) => {
   const file = String(req.body.file || '');
   if (!file) return bad(res, 400, 'Choose a completed spreadsheet to upload.');
   if (file.length > 8_000_000) return bad(res, 413, 'This file is too large. Import up to 1,000 students at a time.');
@@ -425,7 +426,7 @@ router.post('/import/preview', requirePermission('imports.run'), (req, res) => {
     parent_name: fields.includes('parent_name') ? row[index[OPTIONAL_HEADERS.parent_name]] : '',
     parent_phone: fields.includes('parent_phone') ? row[index[OPTIONAL_HEADERS.parent_phone]] : '',
   }));
-  const rows = validateRows(req, mapped, fields);
+  const rows = await validateRows(req, mapped, fields);
   const valid = rows.filter((r) => !r.errors.length).length;
   res.json({
     rows,
@@ -434,25 +435,24 @@ router.post('/import/preview', requirePermission('imports.run'), (req, res) => {
   });
 });
 
-router.post('/import/commit', requirePermission('imports.run'), (req, res) => {
+router.post('/import/commit', requirePermission('imports.run'), async (req, res) => {
   const fields = (Array.isArray(req.body.fields) ? req.body.fields : []).filter((f) => OPTIONAL_HEADERS[f]);
   const rawRows = Array.isArray(req.body.rows) ? req.body.rows : [];
   if (!rawRows.length) return bad(res, 400, 'There are no rows to import.');
-  const rows = validateRows(req, rawRows, fields);
-  const insert = db.prepare(
-    `INSERT INTO students (id, school_id, student_code, first_name, last_name, classroom_id, guardian_name, guardian_phone, created_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  );
+  const rows = await validateRows(req, rawRows, fields);
+  const insertSql = `INSERT INTO students (id, school_id, student_code, first_name, last_name, classroom_id, guardian_name, guardian_phone, created_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
   let imported = 0;
   const failed = [];
-  const run = db.transaction(() => {
+  await db.transaction(async (tx) => {
+    const insert = tx.prepare(insertSql);
     for (const row of rows) {
       if (row.errors.length) {
         failed.push({ row: row.row, errors: row.errors });
         continue;
       }
       try {
-        insert.run(
+        await insert.run(
           newId(),
           sid(req),
           row.student_code,
@@ -471,8 +471,7 @@ router.post('/import/commit', requirePermission('imports.run'), (req, res) => {
       }
     }
   });
-  run();
-  audit(req, { action: 'student.import', entity: 'student', metadata: { imported, failed: failed.length, total: rows.length } });
+  await audit(req, { action: 'student.import', entity: 'student', metadata: { imported, failed: failed.length, total: rows.length } });
   res.json({ imported, failed, summary: { total: rows.length, imported, failed: failed.length } });
 });
 

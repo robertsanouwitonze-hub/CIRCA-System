@@ -12,7 +12,7 @@ const PORTALS = {
     label: 'CIRCA Academy',
     icon: Sparkles,
     title: 'Platform administration',
-    text: 'Authorized CIRCA Academy owners and platform staff only. Sign-in requires a verification code sent to the account email.',
+    text: 'Authorized CIRCA Academy owners and platform staff only. Sign in with your email address — we send a single-use link to it.',
     accent: 'from-navy-900 to-navy-700',
   },
   school: {
@@ -54,6 +54,22 @@ export default function Login() {
   const [resending, setResending] = useState(false);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState('');
+  const [linkSent, setLinkSent] = useState(false);
+
+  const requestLink = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api.auth.academyLink({ email: email.trim() });
+      setNotice(result.message);
+      setLinkSent(true);
+    } catch (err) {
+      setError({ message: err.message, code: err.code });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (user) navigate(homeFor(user), { replace: true });
@@ -194,7 +210,43 @@ export default function Login() {
               </Alert>
             )}
 
-            {challenge ? (
+            {portalKey === 'academy' ? (
+              linkSent ? (
+                <div className="mt-5 space-y-4">
+                  <p className="text-[13px] leading-relaxed text-slate-600">
+                    Open the link in that email to sign in. It can be used once and expires in 30 minutes.
+                  </p>
+                  <Button variant="secondary" className="w-full" onClick={() => setLinkSent(false)}>
+                    Use a different email
+                  </Button>
+                  <DevMailHint />
+                </div>
+              ) : (
+                <form onSubmit={requestLink} className="mt-5 space-y-4">
+                  <Field label="Email address" htmlFor="email" required>
+                    <div className="relative">
+                      <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                      <Input
+                        id="email"
+                        type="email"
+                        autoComplete="email"
+                        className="pl-9"
+                        placeholder="you@example.com"
+                        value={email}
+                        onChange={(event) => setEmail(event.target.value)}
+                        required
+                      />
+                    </div>
+                  </Field>
+                  <Button type="submit" className="w-full" loading={busy}>
+                    Email me a sign-in link <ArrowRight className="h-4 w-4" />
+                  </Button>
+                  <p className="text-[12px] leading-relaxed text-slate-500">
+                    No password needed — we email a single-use link to your CIRCA Academy address.
+                  </p>
+                </form>
+              )
+            ) : challenge ? (
               <form onSubmit={submitCode} className="mt-5 space-y-4">
                 <Field label="Verification code" htmlFor="code" required>
                   <Input

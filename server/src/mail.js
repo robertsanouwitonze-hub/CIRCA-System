@@ -29,8 +29,8 @@ function envConfig() {
   };
 }
 
-function storedConfig() {
-  const rows = db
+async function storedConfig() {
+  const rows = await db
     .prepare(`SELECT key, value FROM platform_settings WHERE key IN (${MAIL_SETTING_KEYS.map(() => '?').join(', ')})`)
     .all(...MAIL_SETTING_KEYS);
   const saved = Object.fromEntries(rows.map((row) => [row.key, row.value]));
@@ -50,8 +50,19 @@ let cachedConfig = null;
 let cachedTransport = null;
 let cachedTransportKey = '';
 
+// The effective configuration is resolved once at startup (and again whenever it
+// is saved or reset), so the rest of the server can read it synchronously.
+async function loadMailConfig() {
+  const stored = await storedConfig();
+  const next = stored || envConfig();
+  const changed = !cachedConfig || JSON.stringify(cachedConfig) !== JSON.stringify(next);
+  cachedConfig = next;
+  if (changed) forgetTransport();
+  return cachedConfig;
+}
+
 function config() {
-  if (!cachedConfig) cachedConfig = storedConfig() || envConfig();
+  if (!cachedConfig) cachedConfig = envConfig();
   return cachedConfig;
 }
 
@@ -75,7 +86,6 @@ function transport() {
 }
 
 function forgetTransport() {
-  cachedConfig = null;
   cachedTransport = null;
   cachedTransportKey = '';
 }
@@ -84,8 +94,8 @@ function isConfigured() {
   return Boolean(config().host);
 }
 
-function emailEnabled() {
-  return getSetting('email_notifications_enabled') === '1';
+async function emailEnabled() {
+  return (await getSetting('email_notifications_enabled')) === '1';
 }
 
 // Never exposes the stored password: only whether one is saved.
@@ -103,7 +113,7 @@ function publicConfig() {
   };
 }
 
-function saveMailConfig(input) {
+async function saveMailConfig(input) {
   const host = String(input.host || '').trim();
   const port = Number(input.port);
   if (!host) throw new Error('Enter the SMTP server hostname.');
@@ -112,35 +122,37 @@ function saveMailConfig(input) {
   const user = String(input.user || '').trim();
   const secure = input.secure === true || input.secure === 'true';
   const password = input.password === undefined || input.password === null ? '' : String(input.password);
-  const savedPassword = getSetting(KEYS.password) || '';
+  const savedPassword = (await getSetting(KEYS.password)) || '';
 
-  setSetting(KEYS.host, host);
-  setSetting(KEYS.port, String(port));
-  setSetting(KEYS.secure, secure ? 'true' : 'false');
-  setSetting(KEYS.user, user);
-  setSetting(KEYS.from, from);
+  await setSetting(KEYS.host, host);
+  await setSetting(KEYS.port, String(port));
+  await setSetting(KEYS.secure, secure ? 'true' : 'false');
+  await setSetting(KEYS.user, user);
+  await setSetting(KEYS.from, from);
   // An empty password field means "keep the saved one" so the form never has to
   // resend a secret it cannot display.
-  if (password) setSetting(KEYS.password, encrypt(password));
-  else if (!savedPassword) setSetting(KEYS.password, '');
+  if (password) await setSetting(KEYS.password, encrypt(password));
+  else if (!savedPassword) await setSetting(KEYS.password, '');
 
-  forgetTransport();
+  await loadMailConfig();
   return publicConfig();
 }
 
-function resetMailConfig() {
-  db.prepare(`DELETE FROM platform_settings WHERE key IN (${MAIL_SETTING_KEYS.map(() => '?').join(', ')})`).run(
-    ...MAIL_SETTING_KEYS
-  );
-  forgetTransport();
+async function resetMailConfig() {
+  await db
+    .prepare(`DELETE FROM platform_settings WHERE key IN (${MAIL_SETTING_KEYS.map(() => '?').join(', ')})`)
+    .run(...MAIL_SETTING_KEYS);
+  await loadMailConfig();
   return publicConfig();
 }
 
-function record({ to, subject, kind, status, detail }) {
+async function record({ to, subject, kind, status, detail }) {
   try {
-    db.prepare(
-      'INSERT INTO email_deliveries (id, to_email, subject, kind, status, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    ).run(newId(), String(to || ''), subject || null, kind || null, status, detail ? String(detail).slice(0, 300) : null, now());
+    await db
+      .prepare(
+        'INSERT INTO email_deliveries (id, to_email, subject, kind, status, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(newId(), String(to || ''), subject || null, kind || null, status, detail ? String(detail).slice(0, 300) : null, now());
   } catch (err) {
     console.error('[mail] could not record delivery', err.message);
   }
@@ -148,21 +160,21 @@ function record({ to, subject, kind, status, detail }) {
 
 async function sendMail({ to, subject, text, html, kind = 'notification' }) {
   if (!to) {
-    record({ to, subject, kind, status: 'failed', detail: 'missing_recipient' });
+    await record({ to, subject, kind, status: 'failed', detail: 'missing_recipient' });
     return { delivered: false, status: 'failed', reason: 'missing_recipient' };
   }
   if (!isConfigured()) {
-    record({ to, subject, kind, status: 'not_configured', detail: 'no_smtp_host' });
+    await record({ to, subject, kind, status: 'not_configured', detail: 'no_smtp_host' });
     return { delivered: false, status: 'not_configured', reason: 'email_not_configured' };
   }
-  if (!emailEnabled()) {
-    record({ to, subject, kind, status: 'not_configured', detail: 'email_notifications_disabled' });
+  if (!(await emailEnabled())) {
+    await record({ to, subject, kind, status: 'not_configured', detail: 'email_notifications_disabled' });
     return { delivered: false, status: 'not_configured', reason: 'email_notifications_disabled' };
   }
   try {
     const info = await transport().sendMail({ from: config().from, to, subject, text, html });
     const accepted = Array.isArray(info.accepted) ? info.accepted.length > 0 : true;
-    record({
+    await record({
       to,
       subject,
       kind,
@@ -172,10 +184,10 @@ async function sendMail({ to, subject, text, html, kind = 'notification' }) {
     return { delivered: accepted, status: accepted ? 'delivered' : 'failed', id: info.messageId };
   } catch (err) {
     const detail = String((err && err.message) || err).slice(0, 300);
-    db.prepare(
-      'INSERT INTO platform_health_events (id, service, status, message, created_at) VALUES (?, ?, ?, ?, ?)'
-    ).run(newId(), 'email', 'degraded', detail, now());
-    record({ to, subject, kind, status: 'failed', detail });
+    await db
+      .prepare('INSERT INTO platform_health_events (id, service, status, message, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(newId(), 'email', 'degraded', detail, now());
+    await record({ to, subject, kind, status: 'failed', detail });
     return { delivered: false, status: 'failed', reason: 'smtp_error', error: detail };
   }
 }
@@ -190,26 +202,26 @@ async function sendTestEmail(to) {
   });
 }
 
-function listDeliveries(limit = 20) {
+async function listDeliveries(limit = 20) {
   return db
     .prepare('SELECT id, to_email, subject, kind, status, detail, created_at FROM email_deliveries ORDER BY created_at DESC LIMIT ?')
     .all(Math.max(1, Math.min(100, Number(limit) || 20)));
 }
 
-function deliverySummary() {
-  return db
-    .prepare('SELECT status, COUNT(*) AS count FROM email_deliveries GROUP BY status')
-    .all();
+async function deliverySummary() {
+  return db.prepare('SELECT status, COUNT(*) AS count FROM email_deliveries GROUP BY status').all();
 }
 
 // Notifications are always recorded in-app. Email delivery is only marked as
 // delivered when the mail service actually accepted the message.
 async function notify({ userId, schoolId, type, title, body, link, emailTo, emailSubject }) {
   const id = newId();
-  db.prepare(
-    `INSERT INTO notifications (id, user_id, school_id, type, title, body, link, delivery_status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(id, userId || null, schoolId || null, type, title, body || null, link || null, 'in_app', now());
+  await db
+    .prepare(
+      `INSERT INTO notifications (id, user_id, school_id, type, title, body, link, delivery_status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(id, userId || null, schoolId || null, type, title, body || null, link || null, 'in_app', now());
   if (emailTo) {
     const result = await sendMail({
       to: emailTo,
@@ -217,10 +229,12 @@ async function notify({ userId, schoolId, type, title, body, link, emailTo, emai
       subject: emailSubject || title,
       text: `${body || title}\n\n— CIRCA`,
     });
-    db.prepare('UPDATE notifications SET delivery_status = ? WHERE id = ?').run(
-      result.delivered ? 'delivered' : result.status === 'not_configured' ? 'not_configured' : 'failed',
-      id
-    );
+    await db
+      .prepare('UPDATE notifications SET delivery_status = ? WHERE id = ?')
+      .run(
+        result.delivered ? 'delivered' : result.status === 'not_configured' ? 'not_configured' : 'failed',
+        id
+      );
     return { id, delivery: result.status };
   }
   return { id, delivery: 'in_app' };
@@ -229,6 +243,7 @@ async function notify({ userId, schoolId, type, title, body, link, emailTo, emai
 module.exports = {
   isConfigured,
   emailEnabled,
+  loadMailConfig,
   sendMail,
   sendTestEmail,
   notify,

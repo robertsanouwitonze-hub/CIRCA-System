@@ -6,11 +6,32 @@ const { spawn } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
-const Database = require('better-sqlite3');
+const { Client } = require('pg');
 
 const PORT = 8123;
 const BASE = `http://127.0.0.1:${PORT}`;
-const DB_PATH = path.join(os.tmpdir(), `circa-test-${Date.now()}.db`);
+// The suite runs against its own throwaway database on the configured Postgres
+// server, so it never touches preview data.
+const TEST_DB = `circa_test_${Date.now()}`;
+const ADMIN_URL = process.env.DATABASE_URL;
+const TEST_URL = (() => {
+  const url = new URL(ADMIN_URL);
+  url.pathname = `/${TEST_DB}`;
+  return url.toString();
+})();
+
+async function withAdminDatabase(callback) {
+  const admin = new Client({ connectionString: ADMIN_URL });
+  await admin.connect();
+  try {
+    return await callback(admin);
+  } finally {
+    await admin.end();
+  }
+}
+
+const createTestDatabase = () => withAdminDatabase((admin) => admin.query(`CREATE DATABASE ${TEST_DB}`));
+const dropTestDatabase = () => withAdminDatabase((admin) => admin.query(`DROP DATABASE IF EXISTS ${TEST_DB}`));
 let server;
 let ipCounter = 1;
 
@@ -98,13 +119,14 @@ async function createSchool(academy, { invitationNote, schoolName, email, ownerN
 }
 
 test('CIRCA security and isolation suite', async (t) => {
-  if (fs.existsSync(DB_PATH)) fs.rmSync(DB_PATH);
+  await dropTestDatabase();
+  await createTestDatabase();
   server = spawn(process.execPath, ['src/index.js'], {
     cwd: path.join(__dirname, '..'),
     env: {
       ...process.env,
       PORT: String(PORT),
-      DATABASE_PATH: DB_PATH,
+      DATABASE_URL: TEST_URL,
       ACADEMY_OWNER_EMAIL: 'owner@circa.test',
       ACADEMY_OWNER_PASSWORD: 'OwnerPass123',
       ACADEMY_OWNER_NAME: 'Test Academy Owner',
@@ -116,9 +138,9 @@ test('CIRCA security and isolation suite', async (t) => {
   server.stderr.on('data', (chunk) => process.stderr.write(chunk));
 
   await waitForServer();
-  const db = new Database(DB_PATH);
-  db.pragma('journal_mode = WAL');
-  db.prepare("UPDATE platform_settings SET value = '0' WHERE key = 'academy_2fa_required'").run();
+  const db = new Client({ connectionString: TEST_URL });
+  await db.connect();
+  await db.query("UPDATE platform_settings SET value = '0' WHERE key = 'academy_2fa_required'");
 
   const academy = client();
   const anonymous = client();
@@ -186,10 +208,10 @@ test('CIRCA security and isolation suite', async (t) => {
     assert.equal(revoked.status, 410);
 
     const expiring = await academy.post('/api/academy/invitations', { expires_in_days: 1, max_uses: 1, note: 'expired test' });
-    db.prepare('UPDATE school_invitations SET expires_at = ? WHERE id = ?').run(
+    await db.query('UPDATE school_invitations SET expires_at = $1 WHERE id = $2', [
       new Date(Date.now() - 86400000).toISOString(),
-      expiring.data.invitation.id
-    );
+      expiring.data.invitation.id,
+    ]);
     const expiredToken = new URL(expiring.data.link).searchParams.get('invite');
     const expired = await anonymous.post('/api/public/applications', {
       invitation_token: expiredToken,
@@ -447,12 +469,12 @@ test('CIRCA security and isolation suite', async (t) => {
   });
 
   await t.test('audit logs are append-only', async () => {
-    assert.throws(() => db.prepare("UPDATE audit_logs SET action = 'tampered'").run(), /append-only/);
-    const count = db.prepare('SELECT COUNT(*) AS c FROM audit_logs').get().c;
-    assert.ok(count > 0);
+    await assert.rejects(db.query("UPDATE audit_logs SET action = 'tampered'"), /append-only/);
+    const count = (await db.query('SELECT COUNT(*) AS c FROM audit_logs')).rows[0].c;
+    assert.ok(Number(count) > 0);
   });
 
   server.kill('SIGTERM');
-  db.close();
-  if (fs.existsSync(DB_PATH)) fs.rmSync(DB_PATH);
+  await db.end();
+  await dropTestDatabase();
 });

@@ -9,6 +9,7 @@ import Landing from './pages/Landing';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import Activate from './pages/Activate';
+import AcademyJoin from './pages/AcademyJoin';
 import ForgotPassword from './pages/ForgotPassword';
 import ResetPassword from './pages/ResetPassword';
 import UpdateDetails from './pages/UpdateDetails';
@@ -99,6 +100,7 @@ export default function App() {
       <Route path="/" element={<Landing />} />
       <Route path="/login" element={<Login />} />
       <Route path="/login/:portal" element={<Login />} />
+      <Route path="/academy/join" element={<AcademyJoin />} />
       <Route path="/register" element={<Register />} />
       <Route path="/activate" element={<Activate />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />

@@ -64,6 +64,8 @@ export const api = {
   },
   auth: {
     login: (body) => post('/auth/login', body),
+    academyLink: (body) => post('/auth/academy/link', body),
+    consumeAcademyLink: (body) => post('/auth/academy/link/consume', body),
     verifyCode: (body) => post('/auth/verify-code', body),
     resendCode: (body) => post('/auth/resend-code', body),
     me: () => get('/auth/me'),

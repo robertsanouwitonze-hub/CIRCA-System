@@ -3,12 +3,12 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { DB_PATH } = require('../db');
+const { DATA_DIR } = require('../db');
 
 // SMTP credentials are stored encrypted at rest. The key comes from the host
 // environment when one is supplied, otherwise it is generated once beside the
-// database file so it lives and dies with the data it protects.
-const KEY_PATH = path.join(path.dirname(DB_PATH), 'mail.key');
+// stored data so it lives and dies with the data it protects.
+const KEY_PATH = path.join(DATA_DIR, 'mail.key');
 
 function loadKey() {
   const fromEnv = process.env.MAIL_SECRET_KEY || '';

@@ -4,29 +4,31 @@ const { db, now, newId } = require('./db');
 
 // Audit records are append-only (enforced by database triggers). Callers pass the
 // request so actor, IP and user agent are captured consistently.
-function audit(req, { action, entity, entityId, schoolId, metadata, actor } = {}) {
+async function audit(req, { action, entity, entityId, schoolId, metadata, actor } = {}) {
   const user = actor || req.user || null;
-  db.prepare(
-    `INSERT INTO audit_logs
-      (id, actor_id, actor_email, actor_role, school_id, action, entity, entity_id, ip, user_agent, metadata, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    newId(),
-    user ? user.id || null : null,
-    user ? user.email || null : null,
-    user ? user.role || null : null,
-    schoolId || (user && user.school_id) || null,
-    action,
-    entity || null,
-    entityId || null,
-    req ? req.ip : null,
-    req ? String(req.headers['user-agent'] || '').slice(0, 300) : null,
-    metadata ? JSON.stringify(metadata) : null,
-    now()
-  );
+  await db
+    .prepare(
+      `INSERT INTO audit_logs
+        (id, actor_id, actor_email, actor_role, school_id, action, entity, entity_id, ip, user_agent, metadata, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      newId(),
+      user ? user.id || null : null,
+      user ? user.email || null : null,
+      user ? user.role || null : null,
+      schoolId || (user && user.school_id) || null,
+      action,
+      entity || null,
+      entityId || null,
+      req ? req.ip : null,
+      req ? String(req.headers['user-agent'] || '').slice(0, 300) : null,
+      metadata ? JSON.stringify(metadata) : null,
+      now()
+    );
 }
 
-function listAudit({ schoolId, actorId, action, from, to, limit = 50, offset = 0 } = {}) {
+async function listAudit({ schoolId, actorId, action, from, to, limit = 50, offset = 0 } = {}) {
   const where = [];
   const params = [];
   if (schoolId) {
@@ -50,10 +52,10 @@ function listAudit({ schoolId, actorId, action, from, to, limit = 50, offset = 0
     params.push(to);
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  const rows = db
+  const rows = await db
     .prepare(`SELECT * FROM audit_logs ${clause} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
     .all(...params, Math.min(200, Number(limit) || 50), Number(offset) || 0);
-  const total = db.prepare(`SELECT COUNT(*) AS c FROM audit_logs ${clause}`).get(...params).c;
+  const total = (await db.prepare(`SELECT COUNT(*) AS c FROM audit_logs ${clause}`).get(...params)).c;
   return { rows, total };
 }
 
