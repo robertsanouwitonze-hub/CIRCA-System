@@ -143,6 +143,13 @@ export default function EmailDelivery() {
         subtitle="Point CIRCA at a mail server, send a test message and inspect what the platform has sent."
       />
 
+      {config.source === 'environment' && config.host === 'mailpit' && (
+        <Alert tone="warning" title="Email is being captured by the development mail catcher" className="mb-5">
+          Messages are not delivered to real inboxes. Save a real mail server below to send real email when CIRCA is
+          hosted.
+        </Alert>
+      )}
+
       {testResult && (
         <Alert tone={testResult.ok ? 'success' : 'error'} className="mb-5" onClose={() => setTestResult(null)}>
           {testResult.message}
@@ -226,7 +233,11 @@ export default function EmailDelivery() {
                 </Field>
               </div>
 
-              <Field label="From address" htmlFor="mail_from" hint="What recipients see as the sender.">
+              <Field
+                label="From address"
+                htmlFor="mail_from"
+                hint="What recipients see as the sender. Most providers require the same address as the mailbox above."
+              >
                 <Input
                   id="mail_from"
                   value={form.from}
